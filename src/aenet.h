@@ -57,6 +57,12 @@ extern int AENET_ERR_TYPE;
 extern int AENET_TYPELEN;
 extern int AENET_PATHLEN;
 
+/* Chebyshev descriptor version (-1..3, default 0); set before loading
+   potentials.  See src/ext/sfbasis.f90 and pair_style aenet vNN. */
+void aenet_set_sfb_version(int version, int* stat);
+int aenet_get_sfb_version(void);
+extern int aenet_sfb_ver;
+
 extern int aenet_nsf_max;
 extern int aenet_nnb_max;
 extern double aenet_Rc_min;

@@ -46,6 +46,9 @@ LIBLD    = gcc
 LIBFLAGS = -shared
 LIBLIB   = -lgfortran
 
+# Fortran runtime and numerical libraries for the LAMMPS interface
+LAMMPS_SYSLIB = -lifcore $(NUMLIB)
+
 AR       = ar
 ARFLAGS  = -crusv
 

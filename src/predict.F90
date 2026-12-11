@@ -43,6 +43,8 @@ program predict
 
   use constants, only: PI
 
+  use sfbasis,   only: sfb_set_version, sfb_version_info
+
   use geometry,  only: geo_init,                       &
                        geo_final,                      &
                        pbc,                            &
@@ -383,6 +385,15 @@ contains
     call pp_bcast(strucFile)
     call pp_bcast_InputData(inp)
 
+    if (.not. inp%init) then
+       if (ppMaster) write(0,*) 'Error: invalid input file: ', trim(inFile)
+       call pp_final()
+       stop 1
+    end if
+
+    ! descriptor version (must be set before potentials are loaded)
+    call sfb_set_version(inp%sfb_version)
+
     if (inp%verbosity > 0) call pp_print_info()
 
     ! initialize aenet
@@ -410,6 +421,10 @@ contains
        call aeio_header(aeio_timestamp(), char=' ')
        write(*,*)
        call aeio_print_copyright('2015-2018', 'Nongnuch Artrith and Alexander Urban')
+       write(*,'(1x,"Chebyshev descriptor version (SFB_VERSION): ",I0)') &
+            inp%sfb_version
+       write(*,'(1x,"  ",A)') trim(sfb_version_info(inp%sfb_version))
+       write(*,*)
     end if
 
   end subroutine initialize

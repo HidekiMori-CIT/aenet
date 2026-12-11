@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased (HidekiMori-CIT fork)
+
+### Added
+
+* Chebyshev descriptor versions -1 to 3 from aenet-lammps
+  (`SFB_VERSION` keyword of generate.x/predict.x, C API
+  `aenet_set_sfb_version`/`aenet_get_sfb_version`, global `aenet_sfb_ver`).
+* `swish` and `mish` activation functions (numerically stable).
+* `lammps` target (Makefiles and CMake) that installs `libaenet.a` and
+  `Makefile.lammps` for pair_style aenet.
+* train.x: atomic-energy target (`ENERGY_TARGET`, `ATOMIC_ENERGY_NORM`,
+  `ATOMIC_ENERGY_WEIGHTS`) and per-structure targets and weights
+  (`STRUCTURE_SETTINGS`).
+
+### Fixed
+
+* Wrong declared size of the output array in `ff_eval` (from aenet-lammps).
+* Missing module dependencies for position-independent objects in the
+  legacy Makefiles (`make lib` from a clean tree).
+* String keyword values containing `/` (e.g., `../data/file`) were
+  truncated by list-directed input in `io_readnext`.
+
 ## Version 2.0.0 (2018-04-08)
 
 ### Added since v1.0.0

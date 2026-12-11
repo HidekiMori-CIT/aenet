@@ -128,6 +128,15 @@ program train
 
   use aenet_version, only: aenet_version_string, version_requested
 
+  use strucset,      only: StrucSettings,          &
+                           load_StrucSettings,     &
+                           del_StrucSettings,      &
+                           ss_resolve,             &
+                           ss_target_name,         &
+                           ss_target_id,           &
+                           TARGET_TOTAL,           &
+                           TARGET_ATOMIC
+
   implicit none
 
   !--------------------------------------------------------------------!
@@ -191,6 +200,16 @@ program train
   !----------------------------- parallel -----------------------------!
   !+ts_trn, ts_tst  process local train and test data sets             !
   !*stopnow         if .true., stop immediately                        !
+  !                                                                    !
+  !------------------- per-structure targets/weights ------------------!
+  !*strucTarget(i)  energy target of the i-th structure (TARGET_TOTAL  !
+  !                 or TARGET_ATOMIC)                                  !
+  !*strucWeight(i)  weight of the i-th structure in the loss function  !
+  !+trnTarget(i), trnWeight(i)  same for the process-local training    !
+  !                 set (index = record in ts_trn)                     !
+  !+tstTarget(i), tstWeight(i)  same for the process-local test set    !
+  !*ae_mean         .true.: atomic-energy loss averaged over atoms     !
+  !*ae_atomweights  .true.: per-atom weights from 2nd force component  !
   !--------------------------------------------------------------------!
 
   character(len=100)                               :: inFile
@@ -238,6 +257,14 @@ program train
   integer                                          :: u_dbg, u_tng
 
   integer                                          :: irec, isample
+
+  integer,           dimension(:),     allocatable :: strucTarget
+  double precision,  dimension(:),     allocatable :: strucWeight
+  integer,           dimension(:),     allocatable :: trnTarget, tstTarget
+  double precision,  dimension(:),     allocatable :: trnWeight, tstWeight
+  logical                                          :: ae_mean
+  logical                                          :: ae_atomweights
+  double precision                                 :: sqrt_w
 
   ! timing registers
   integer, parameter :: R_TRN = 1, R_TST = 2
@@ -319,6 +346,22 @@ program train
      call print_training_info()
   end if
   call pp_bcast(isTest, ts%nStrucs)
+
+  ! per-structure energy targets (total/atomic) and weights
+  allocate(strucTarget(ts%nStrucs), strucWeight(ts%nStrucs))
+  stopnow = .false.
+  if (ppMaster) call setup_structure_settings(ts, isTest, &
+                         strucTarget, strucWeight, stopnow)
+  call pp_bcast(stopnow)
+  if (stopnow) then
+     call finalize()
+     stop 1
+  end if
+  call pp_bcast(strucTarget, ts%nStrucs)
+  call pp_bcast(strucWeight, ts%nStrucs)
+  ae_mean        = (trim(inp%trn_ae_norm) /= 'sum')
+  ae_atomweights = inp%trn_ae_atomweights
+
   call pp_bcast(nAtomsTrain)
   call pp_bcast(nTrain)
   call pp_bcast(nAtomsTest)
@@ -329,6 +372,11 @@ program train
 
   ! distribute the training and testing structures:
   call distribute_trnfile(isTest, nsf_max, ts, ts_trn, ts_tst)
+
+  ! process local targets and weights (same order as ts_trn/ts_tst)
+  call distribute_structure_settings(isTest, strucTarget, strucWeight, &
+       ts_trn%nStrucs, ts_tst%nStrucs, trnTarget, trnWeight, &
+       tstTarget, tstWeight)
 
   ! allocate arrays for process local energies and errors
   allocate(trnEnergies(ts_trn%nStrucs), trnErrors(ts_trn%nStrucs))
@@ -357,9 +405,9 @@ program train
      call print_training_header(inp%trn_steps, inp%trn_methodName)
 
   call eval_entire_trainset(ts_trn, nTrain, nsf_max, nw_max, net, &
-                            MAE_trn, SSE_trn, errors=trnErrors)
+                            MAE_trn, SSE_trn, trnTarget, errors=trnErrors)
   call eval_entire_trainset(ts_tst, nTest, nsf_max, nw_max, net, &
-                            MAE_tst, SSE_tst)
+                            MAE_tst, SSE_tst, tstTarget)
 
   if (ppMaster) call print_energies(0, &
        MAE_trn/ts_trn%scale, sqrt(2.0d0*SSE_trn/dble(nTrain))/ts_trn%scale, &
@@ -412,10 +460,20 @@ program train
 
            if (do_deriv) then
               ! get error function and gradient
-              call eval_next_structure(ts_trn, nsf_max, nw_max, net, dE, Dw=Dw)
+              call eval_next_structure(ts_trn, nsf_max, nw_max, net, dE, &
+                                       Dw=Dw, target=trnTarget(isample))
            else
               ! only compute error
-              call eval_next_structure(ts_trn, nsf_max, nw_max, net, dE)
+              call eval_next_structure(ts_trn, nsf_max, nw_max, net, dE, &
+                                       target=trnTarget(isample))
+           end if
+
+           ! structure weight w: loss contribution w*dE^2/2, i.e., the
+           ! residual and its Jacobian are scaled by sqrt(w)
+           if (trnWeight(isample) /= 1.0d0) then
+              sqrt_w = sqrt(trnWeight(isample))
+              dE = sqrt_w*dE
+              if (do_deriv) Dw(:,:) = sqrt_w*Dw(:,:)
            end if
 
            call opt_after_sample(net, ts, dE, Dw)
@@ -439,7 +497,7 @@ program train
 
      ! FIXME: evaluation here not needed when using batch training
      call eval_entire_trainset(ts_trn, nTrain, nsf_max, nw_max, net, &
-                               MAE_trn, SSE_trn, errors=trnErrors)
+                               MAE_trn, SSE_trn, trnTarget, errors=trnErrors)
 
      if (inp%do_timing .and. ppMaster) then
         call tng_timing2('Done with training set energies.')
@@ -451,7 +509,7 @@ program train
      !-------------------------!
 
      call eval_entire_trainset(ts_tst, nTest, nsf_max, nw_max, net, &
-                               MAE_tst, SSE_tst)
+                               MAE_tst, SSE_tst, tstTarget)
 
      if (inp%do_timing .and. ppMaster) then
         call tng_timing2('Done with testing set energies.')
@@ -671,6 +729,9 @@ contains !=============================================================!
     if (ts_tst%init) call close_TrnSet(ts_tst, status='delete')
 
     if (allocated(isTest))  deallocate(isTest)
+    if (allocated(strucTarget)) deallocate(strucTarget, strucWeight)
+    if (allocated(trnTarget))   deallocate(trnTarget, trnWeight)
+    if (allocated(tstTarget))   deallocate(tstTarget, tstWeight)
     if (allocated(Dw))      deallocate(Dw)
 
     if (ppMaster) then
@@ -755,7 +816,7 @@ contains !=============================================================!
   !--------------------- evaluate whole data set ----------------------!
 
   subroutine eval_entire_trainset(ts, N, nsf_max, nw_max, net, &
-                                  MAE, SSE, errors, save_energies)
+                                  MAE, SSE, targets, errors, save_energies)
 
     implicit none
 
@@ -768,6 +829,12 @@ contains !=============================================================!
     ! net(i,j)    NN for atom types i and j                            !
     ! MAE         mean absolute error                                  !
     ! SSE         sum of squared errors                                !
+    ! targets(i)  energy target of the i-th structure of ts            !
+    !             (TARGET_TOTAL or TARGET_ATOMIC)                      !
+    !                                                                  !
+    ! For structures with atomic-energy target the error is the        !
+    ! (weighted) RMS error of the atomic energies of the structure.    !
+    ! Structure weights are not included in MAE and SSE.               !
     !------------------------------------------------------------------!
 
     type(TrnSet),                             intent(inout) :: ts
@@ -777,6 +844,7 @@ contains !=============================================================!
     type(Network),    dimension(:),           intent(inout) :: net
     double precision,                         intent(out)   :: MAE
     double precision,                         intent(out)   :: SSE
+    integer,          dimension(:),           intent(in)    :: targets
     double precision, dimension(:), optional, intent(out)   :: errors
     integer,                        optional, intent(in)    :: save_energies
 
@@ -791,9 +859,11 @@ contains !=============================================================!
     do i = 1, ts%nStrucs
        if (present(save_energies)) then
           call eval_next_structure(ts, nsf_max, nw_max, net, dE, &
-                                   save_energies=save_energies)
+                                   save_energies=save_energies, &
+                                   target=targets(i))
        else
-          call eval_next_structure(ts, nsf_max, nw_max, net, dE)
+          call eval_next_structure(ts, nsf_max, nw_max, net, dE, &
+                                   target=targets(i))
        end if
        error = 0.5d0*dE*dE
        if (present(errors)) errors(i) = error
@@ -811,18 +881,37 @@ contains !=============================================================!
   !-------------------- evaluate single structure ---------------------!
 
   subroutine eval_next_structure(ts, nsf_max, nw_max, net, dE, dF, Dw, &
-                                 save_energies)
+                                 save_energies, target)
     implicit none
 
     !------------------------------------------------------------------!
     ! ts          training set instance to be read rom                 !
     ! nsf_max     max. number of basis functions                       !
     ! net(i,j)    NN for atom types i and j                            !
-    ! dE          energy difference per atom: dE=(E_coh-E_nn)/nAtoms   !
+    ! dE          residual of the structure (see below)                !
     ! dF(i,j)     difference in the i-th force component of the j-th   !
     !             atom: dF(i,j)=F_nn(i,j)-F(i,j)  [optional]           !
     !             Note: force evaluation not yet implemented here !!   !
     ! Dw          Jacobian with weight derivatives [optional]          !
+    !             Dw = d(dE)/dw                                        !
+    ! target      TARGET_TOTAL (default) or TARGET_ATOMIC [optional]   !
+    !                                                                  !
+    ! Total-energy target:                                             !
+    !   dE = (E_coh - E_nn)/nAtoms                                     !
+    !                                                                  !
+    ! Atomic-energy target:                                            !
+    !   The reference atomic energy of atom i is taken from the first  !
+    !   force component, forCart(1) (training set files store forces   !
+    !   scaled like energies), and, if requested (ae_atomweights), a   !
+    !   per-atom weight a_i from the second force component.  With     !
+    !   d_i = E_ref,i - E_i the residual is                            !
+    !                                                                  !
+    !     dE = sqrt( sum_i a_i d_i^2 / n ),  n = nAtoms (ae_mean)      !
+    !                                         or 1 ('sum')             !
+    !                                                                  !
+    !   so that dE*dE/2 is the atomic-energy loss of the structure and !
+    !   dE*Dw its exact gradient.  Every optimizer can therefore use   !
+    !   dE/Dw in the same way as for the total-energy target.          !
     !------------------------------------------------------------------!
 
     type(TrnSet),                                 intent(inout) :: ts
@@ -833,6 +922,7 @@ contains !=============================================================!
     double precision, dimension(:,:),   optional, intent(out)   :: dF
     double precision, dimension(:,:),   optional, intent(out)   :: Dw
     integer,                            optional, intent(in)    :: save_energies
+    integer,                            optional, intent(in)    :: target
 
     !------------------------------------------------------------------!
     ! iatom, nAtoms  counter and total number for atoms in structure   !
@@ -847,6 +937,10 @@ contains !=============================================================!
     ! E_nn           total NN predicted energy = sum_i E_i             !
     ! F_i(i)         derivative of E_i wrt. i-th basis function        !
     ! Dw_i(i)        derivative of E_i wrt. i-th weight                !
+    ! is_atomic      .true. for the atomic-energy target               !
+    ! E_ref, d_i     reference atomic energy and its error             !
+    ! a_i            per-atom weight                                   !
+    ! SSE_at         sum_i a_i d_i^2                                   !
     !------------------------------------------------------------------!
 
     integer                                :: iatom, nAtoms
@@ -861,10 +955,17 @@ contains !=============================================================!
     double precision, dimension(nsf_max)   :: F_i
     double precision, dimension(nw_max)    :: Dw_i
     integer,          dimension(ts%nTypes) :: natoms_type
+    logical                                :: is_atomic
+    double precision                       :: E_ref, d_i, a_i, SSE_at
+    double precision                       :: dE_tot, norm
+
+    is_atomic = .false.
+    if (present(target)) is_atomic = (target == TARGET_ATOMIC)
 
     if (present(save_energies)) natoms_type(1:ts%nTypes) = 0
 
     E_nn = 0.0d0
+    SSE_at = 0.0d0
     if (present(Dw)) Dw(:,:) = 0.0d0
     call ts_read_structure_info(ts, filename, nAtoms, nTypes, E_coh)
     do iatom = 1, nAtoms
@@ -875,23 +976,60 @@ contains !=============================================================!
           nw = ff_get_nweights(net(itype))
           call eval_net(net(itype), nsf, nw, sfval(1:nsf), &
                         E_i, F_i(1:nsf), Dw_i(1:nw))
-          Dw(1:nw, itype) = Dw(1:nw, itype) - Dw_i(1:nw)/dble(nAtoms)
        else
           call eval_net2(net(itype), nsf, sfval(1:nsf), E_i, F_i(1:nsf))
+       end if
+       if (is_atomic) then
+          ! normalized reference: scale*(E_i,ref - E_atom - shift)
+          E_ref = forCart(1) - ts%scale*(ts%E_atom(itype) + ts%shift)
+          d_i = E_ref - E_i
+          if (ae_atomweights) then
+             a_i = forCart(2)/ts%scale
+          else
+             a_i = 1.0d0
+          end if
+          SSE_at = SSE_at + a_i*d_i*d_i
+          ! accumulate d(0.5*sum a_i d_i^2)/dw; normalized below
+          if (present(Dw)) Dw(1:nw, itype) = Dw(1:nw, itype) &
+                                           - a_i*d_i*Dw_i(1:nw)
+       else
+          if (present(Dw)) Dw(1:nw, itype) = Dw(1:nw, itype) &
+                                           - Dw_i(1:nw)/dble(nAtoms)
        end if
        E_nn = E_nn + E_i
        if (present(save_energies)) natoms_type(itype) = natoms_type(itype) + 1
     end do ! iatom central atom
 
-    dE = (E_coh - E_nn)/dble(nAtoms)
+    dE_tot = (E_coh - E_nn)/dble(nAtoms)
+
+    if (is_atomic) then
+       if (ae_mean) then
+          norm = dble(nAtoms)
+       else
+          norm = 1.0d0
+       end if
+       dE = sqrt(max(SSE_at, 0.0d0)/norm)
+       if (present(Dw)) then
+          ! d(dE)/dw = (1/(norm*dE)) * sum_i a_i d_i (-dE_i/dw)
+          if (dE > tiny(1.0d0)) then
+             Dw(:,:) = Dw(:,:)/(norm*dE)
+          else
+             Dw(:,:) = 0.0d0
+          end if
+       end if
+    else
+       dE = dE_tot
+    end if
 
     if (present(save_energies)) then
        ! save energies to file for comparison
        E_coh = E_coh/ts%scale + dble(nAtoms)*ts%shift
        E_nn  = E_nn/ts%scale + dble(nAtoms)*ts%shift
+       ! Ref-ANN column: total-energy error per atom (all targets);
+       ! Cost-Func column: residual used in training (normalized)
        write(save_energies,'(1x,2(ES14.6,1x),I5,1x,4(ES14.6,1x))', &
             advance='no') E_coh, E_nn, nAtoms, E_coh/dble(nAtoms), &
-            E_nn/dble(nAtoms), dE/ts%scale, dE
+            E_nn/dble(nAtoms), dE_tot/ts%scale, dE
        ! write out number of atoms for each species
        do itype = 1, ts%nTypes
           write(save_energies, '(1x,I4)', advance='no') natoms_type(itype)
@@ -1154,6 +1292,207 @@ contains !=============================================================!
   end subroutine distribute_trnfile
 
   !--------------------------------------------------------------------!
+  !       per-structure energy targets and weights (master only)       !
+  !--------------------------------------------------------------------!
+
+  subroutine setup_structure_settings(ts, isTest, target, weight, failed)
+
+    implicit none
+
+    type(TrnSet),                   intent(inout) :: ts
+    logical,          dimension(:), intent(in)    :: isTest
+    integer,          dimension(:), intent(out)   :: target
+    double precision, dimension(:), intent(out)   :: weight
+    logical,                        intent(out)   :: failed
+
+    type(StrucSettings)                         :: ss
+    integer                                     :: stat, i, ie, iatom
+    integer                                     :: nAtoms, nTypes, itype, nsf
+    integer                                     :: nrules
+    character(len=1024)                         :: filename
+    double precision                            :: E_coh, E_sum, diff
+    double precision, dimension(3)              :: cooCart, forCart
+    double precision, dimension(:), allocatable :: sfval
+    integer                                     :: default_target
+    integer, dimension(0:1,2)                   :: ncount
+    integer                                     :: nmismatch, nnegative
+    integer                                     :: nweighted
+    double precision                            :: wmin, wmax
+    double precision, parameter                 :: TOL_MISMATCH = 1.0d-3
+    integer,          parameter                 :: NSHOW = 5
+
+    failed = .false.
+    target(:) = TARGET_TOTAL
+    weight(:) = 1.0d0
+    default_target = ss_target_id(inp%trn_target)
+    if (len_trim(inp%trn_strucfile) > 0) then
+       ss = load_StrucSettings(trim(inp%trn_strucfile), stat)
+       if (stat /= 0) then
+          write(0,*) "Error: could not read STRUCTURE_SETTINGS file ", &
+                     trim(inp%trn_strucfile)
+          failed = .true.
+          return
+       end if
+    end if
+
+    allocate(sfval(nsf_max))
+    ncount(:,:) = 0
+    nmismatch = 0
+    nnegative = 0
+    nweighted = 0
+    wmin = huge(1.0d0)
+    wmax = -huge(1.0d0)
+
+    call aeio_header("Energy targets and structure weights")
+    write(*,*)
+
+    call rewind_TrnSet(ts)
+    do i = 1, ts%nStrucs
+       call ts_read_structure_info(ts, filename, nAtoms, nTypes, E_coh)
+       target(i) = default_target
+       weight(i) = 1.0d0
+       if (ss%init) call ss_resolve(ss, filename, target(i), weight(i), nrules)
+       if (isTest(i)) then
+          ncount(target(i),2) = ncount(target(i),2) + 1
+       else
+          ncount(target(i),1) = ncount(target(i),1) + 1
+       end if
+       if (weight(i) /= 1.0d0) nweighted = nweighted + 1
+       wmin = min(wmin, weight(i))
+       wmax = max(wmax, weight(i))
+       if (target(i) == TARGET_ATOMIC) then
+          ! consistency check: sum of the atomic reference energies
+          ! vs. total energy of the structure
+          E_sum = 0.0d0
+          do iatom = 1, nAtoms
+             call ts_read_atom_info(ts, itype, cooCart, forCart)
+             call ts_read_sf_info(ts, nsf)
+             call ts_read_sf_values(ts, nsf, sfval(1:nsf))
+             E_sum = E_sum + forCart(1) - ts%scale*(ts%E_atom(itype) + ts%shift)
+             if (inp%trn_ae_atomweights .and. (forCart(2) < 0.0d0)) &
+                  nnegative = nnegative + 1
+          end do
+          diff = abs(E_sum - E_coh)/ts%scale/dble(nAtoms)
+          if (diff > TOL_MISMATCH) then
+             nmismatch = nmismatch + 1
+             if (nmismatch <= NSHOW) write(*,'(1x,"Warning: sum of atomic ' &
+                  // 'energies differs from total energy by ",ES10.3,' &
+                  // '" eV/atom: ",A)') diff, trim(filename)
+          end if
+       else
+          call ts_skip_atoms(ts, nAtoms)
+       end if
+    end do
+    call rewind_TrnSet(ts)
+    deallocate(sfval)
+
+    if (nmismatch > NSHOW) write(*,'(1x,"Warning: ... ",I0,' &
+         // '" structures in total with inconsistent atomic energies.")') &
+         nmismatch
+    if (nmismatch > 0) then
+       write(*,*) 'Note: for atomic-energy structures the first force component'
+       write(*,*) '      of each atom must hold its atomic energy (eV) and the'
+       write(*,*) '      total energy should equal the sum of atomic energies;'
+       write(*,*) '      the total energy is used for the energy normalization,'
+       write(*,*) '      MAXENERGY, and the energies.train/test output.'
+       write(*,*)
+    end if
+    if (nnegative > 0) then
+       write(0,'(1x,"Error: ",I0," negative per-atom weights ' &
+            // '(ATOMIC_ENERGY_WEIGHTS, 2nd force component).")') nnegative
+       failed = .true.
+    end if
+    if (wmin < 0.0d0) then
+       write(0,*) "Error: negative structure weight."
+       failed = .true.
+    end if
+    if (failed) then
+       if (ss%init) call del_StrucSettings(ss)
+       return
+    end if
+
+    write(*,*) 'Default energy target   : ', trim(inp%trn_target)
+    if (ss%init) then
+       write(*,*) 'Structure settings file : ', trim(inp%trn_strucfile)
+       write(*,*) 'Number of rules         : ', trim(io_adjustl(ss%nEntries))
+       do ie = 1, ss%nEntries
+          if (ss%nmatch(ie) == 0) write(*,*) &
+               'Warning: rule without matching structure: ', &
+               trim(ss%pattern(ie))
+       end do
+    end if
+    write(*,*)
+    write(*,'(1x,"                          train      test")')
+    write(*,'(1x,"Total-energy target : ",2(2x,I8))') &
+         ncount(TARGET_TOTAL,1), ncount(TARGET_TOTAL,2)
+    write(*,'(1x,"Atomic-energy target: ",2(2x,I8))') &
+         ncount(TARGET_ATOMIC,1), ncount(TARGET_ATOMIC,2)
+    write(*,*)
+    if (ncount(TARGET_ATOMIC,1) + ncount(TARGET_ATOMIC,2) > 0) then
+       write(*,*) 'Atomic-energy loss      : ', trim(inp%trn_ae_norm), &
+                  ' over the atoms of a structure'
+       if (inp%trn_ae_atomweights) then
+          write(*,*) 'Per-atom weights        : 2nd force component'
+       else
+          write(*,*) 'Per-atom weights        : none (all 1)'
+       end if
+       write(*,*) 'Errors of atomic-energy structures are RMS atomic-energy errors.'
+       write(*,*)
+    end if
+    write(*,*) 'Structures with weight /= 1 : ', trim(io_adjustl(nweighted))
+    write(*,'(1x,"Structure weights (min/max) : ",ES10.3," / ",ES10.3)') &
+         wmin, wmax
+    write(*,*)
+
+    if (ss%init) call del_StrucSettings(ss)
+
+  end subroutine setup_structure_settings
+
+  !--------------------------------------------------------------------!
+  !   process-local targets/weights, same order as distribute_trnfile  !
+  !--------------------------------------------------------------------!
+
+  subroutine distribute_structure_settings(isTest, target, weight, &
+       nTrn, nTst, trnTarget, trnWeight, tstTarget, tstWeight)
+
+    implicit none
+
+    logical,          dimension(:),              intent(in)  :: isTest
+    integer,          dimension(:),              intent(in)  :: target
+    double precision, dimension(:),              intent(in)  :: weight
+    integer,                                     intent(in)  :: nTrn, nTst
+    integer,          dimension(:), allocatable, intent(out) :: trnTarget
+    double precision, dimension(:), allocatable, intent(out) :: trnWeight
+    integer,          dimension(:), allocatable, intent(out) :: tstTarget
+    double precision, dimension(:), allocatable, intent(out) :: tstWeight
+
+    integer :: ifile, itrn, itst
+
+    allocate(trnTarget(nTrn), trnWeight(nTrn), &
+             tstTarget(nTst), tstWeight(nTst))
+    itrn = 0
+    itst = 0
+    do ifile = 1, size(isTest)
+       if (mod(ifile, ppSize) /= ppRank) cycle
+       if (isTest(ifile)) then
+          itst = itst + 1
+          tstTarget(itst) = target(ifile)
+          tstWeight(itst) = weight(ifile)
+       else
+          itrn = itrn + 1
+          trnTarget(itrn) = target(ifile)
+          trnWeight(itrn) = weight(ifile)
+       end if
+    end do
+
+    if ((itrn /= nTrn) .or. (itst /= nTst)) then
+       write(0,*) "Error: inconsistent structure distribution (internal)."
+       stop 1
+    end if
+
+  end subroutine distribute_structure_settings
+
+  !--------------------------------------------------------------------!
   !               print info about the training settings               !
   !--------------------------------------------------------------------!
 
@@ -1354,7 +1693,7 @@ contains !=============================================================!
     open(u_sav, file=trim(fname), status='replace', action='write')
     write(u_sav, '(A)') trim(header)
     call eval_entire_trainset(ts_trn, nTrain, nsf_max, nw_max, net, &
-                              MAE_trn, SSE_trn, save_energies=u_sav)
+                              MAE_trn, SSE_trn, trnTarget, save_energies=u_sav)
     close(u_sav)
 
     ! testing set
@@ -1362,7 +1701,7 @@ contains !=============================================================!
     open(u_sav, file=trim(fname), status='replace', action='write')
     write(u_sav, '(A)') trim(header)
     call eval_entire_trainset(ts_tst, nTest, nsf_max, nw_max, net, &
-                              MAE_tst, SSE_tst, save_energies=u_sav)
+                              MAE_tst, SSE_tst, tstTarget, save_energies=u_sav)
     close(u_sav)
 
     if (ppMaster) then

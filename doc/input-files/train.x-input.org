@@ -6,8 +6,31 @@
   All keywords are case insensitive and independent of the order.  Blank
   lines and lines starting with =!=, =#=, or =%= are ignored.
 
+  - =atomic_energy_norm= (optional) :: Normalization of the
+       atomic-energy loss of a structure (see =energy_target=): =mean=
+       (default; average over the atoms of the structure, comparable to
+       the per-atom total-energy error) or =sum= (sum over atoms, as in
+       the original aenet-lammps =aenet_ae_eval= patch).
+  - =atomic_energy_weights= (optional) :: For structures with
+       atomic-energy target, use the /second/ force component of each
+       atom in the XSF file as per-atom weight /a_i/ (default: all
+       per-atom weights are 1).
   - =debug= (optional) :: Activate debugging mode; additional output files
        will be created.
+  - =energy_target= (optional) :: Default energy target of all
+       structures: =total= (default; fit the total energy of each
+       structure) or =atomic= (fit atomic energies directly).  For the
+       atomic-energy target, the reference energy of each atom (in eV,
+       including the free-atom energy given in =generate.in=) has to be
+       stored in the /first/ force component of the atom in the XSF file
+       (=Fe x y z E_i a_i 0.0=), and the total energy in the XSF header
+       should be the sum of the atomic energies (it is still used for the
+       energy normalization, =maxenergy=, and =save_energies=).  With
+       /d_i/ = /E_i,ref/ - /E_i,ANN/, the loss of such a structure is
+       sum_i a_i d_i^2/2 divided by the number of atoms (see
+       =atomic_energy_norm=).  The reported MAE/RMSE of these structures
+       are the RMS errors of their atomic energies.  Targets can be
+       chosen per structure with =structure_settings=.
   - =iterations= (optional) :: Specifies the number of training
        iterations/epochs (default: 10).
   - =maxenergy= (optional) :: Highest formation energy to include in the
@@ -25,14 +48,37 @@
        layers.  The latter is defined by the number of hidden layers
        followed by the number of nodes and the activation function
        separated by a colon (see example below for two hidden layers of
-       5 nodes each and the hyperbolic tangent activation).
+       5 nodes each and the hyperbolic tangent activation).  Available
+       activation functions: =linear=, =tanh=, =sigmoid=, =mtanh=,
+       =twist=, =swish= (x*sigmoid(x)), and =mish= (x*tanh(softplus(x))).
+  - =structure_settings= (optional) :: Path to a file with
+       per-structure energy targets and weights.  Each line contains a
+       pattern followed by =target=total|atomic= and/or =weight=<w>=
+       (shorthands: =total=, =atomic=, a bare number for the weight).
+       The pattern is compared with the structure path as listed in
+       =generate.in= (a leading "./" is ignored); patterns containing
+       "/" are matched against the full path, other patterns against the
+       file name only, and the wildcards =*= and =?= may be used.  All
+       matching lines are applied in file order, i.e., later lines
+       override earlier ones.  A structure with weight /w/ contributes
+       /w/ times its loss to the objective function (/w/ = 0 excludes
+       it from the fit but not from the error statistics).  Example:
+       #+BEGIN_EXAMPLE
+       # amorphous structures: atomic energies, weight 2
+       amorphous/*          target=atomic  weight=2.0
+       amorphous/a017.xsf   weight=0.5
+       *_vacancy.xsf        5.0
+       #+END_EXAMPLE
   - =save_energies= (optional) :: Activate output of the final energies
        of all training and testing structures.  The resulting output
        files can be used to visualize the quality of the ANN fit and to
        identify structures that are not well represented.  One file per
        process will be generated, containing only the energies of all
        structures handled by the process.  The files can simply be
-       concatenated.
+       concatenated.  The column =Ref-ANN= is always the total-energy
+       error per atom; =Cost-Func= is the (normalized) residual used
+       for training, i.e., the RMS atomic-energy error for structures
+       with atomic-energy target.
   - =testpercent= (optional) :: Specifies the percentage of reference
        structures to be used as independent testing set (default: 10%).
   - =timing= (optional) :: Activate timing; additional output files will
@@ -104,6 +150,12 @@ TESTPERCENT <percentage>
 ITERATIONS  <NI>
 MAXENERGY <emax e.g. -0.05 eV>
 SAVE_ENERGIES
+
+# optional: atomic-energy training and structure weights
+# ENERGY_TARGET          total          ! or atomic
+# STRUCTURE_SETTINGS     settings.dat
+# ATOMIC_ENERGY_NORM     mean           ! or sum
+# ATOMIC_ENERGY_WEIGHTS                 ! per-atom weights from Fy
 
 METHOD
 <method name>  <parameters>

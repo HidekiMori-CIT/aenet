@@ -240,7 +240,7 @@ contains
     x0 = -2.0d0
     x1 =  2.0d0
     N = ceiling((x1-x0)/d + 1)
-    allocate(x(N), y(N,0:4), dy(N,0:4))
+    allocate(x(N), y(N,0:6), dy(N,0:6))
     x(1) = x0
     do i = 2, N
        x(i) = x(i-1) + d
@@ -252,20 +252,45 @@ contains
     !   2 : sigmoid,            y in [ 0:1]
     !   3 : modified tanh,      y in [-1.7159:1.7159]  f(+/-1) = +/-1
     !   4 : tanh & linear twisting term
-    ftype : do t = 0, 4
+    !   5 : swish
+    !   6 : mish
+    ftype : do t = 0, 6
        call ff_activate(t, x, y(:,t), dy(:,t))
        ! numerical derivative
        assert : do i = 1, N-2, 2
           x0 = y(i,t)
           x1 = y(i+2,t)
           has_passed = (has_passed .and. &
-                        tst_equal(dy(i+1,t), (x1-x0)/(2.0d0*d), prec=1.0d-3))
+                        tst_equal(dy(i+1,t), (x1-x0)/(2.0d0*d), prec=1.0d-3, &
+                                  tol=merge(1.0d-5, 1.0d-10, t >= 5)))
           if (.not. has_passed) then
              write(*,'(A,I2,1x)', advance='no') 'assertion failed for t = ', t
              exit assert
           end if
        end do assert
     end do ftype
+
+    ! swish and mish: closed-form reference (aenet-lammps patch) for
+    ! moderate x, and finite asymptotic values for large |x|
+    ! (absolute tolerance above: f' of swish/mish crosses zero)
+    do i = 1, N
+       has_passed = has_passed .and. &
+            tst_equal(y(i,5), x(i)/(1.0d0 + exp(-x(i))), prec=1.0d-12) .and. &
+            tst_equal(y(i,6), x(i)*tanh(log(1.0d0 + exp(x(i)))), prec=1.0d-12) &
+            .and. tst_equal(dy(i,6), mish_deriv_ref(x(i)), prec=1.0d-10)
+    end do
+    block
+      double precision, dimension(4) :: xl, yl, dyl
+      xl = [-800.0d0, -40.0d0, 40.0d0, 800.0d0]
+      do t = 5, 6
+         call ff_activate(t, xl, yl, dyl)
+         has_passed = has_passed .and. &
+              tst_equal(yl(3:4), xl(3:4), prec=1.0d-12) .and. &
+              tst_equal(dyl(3:4), [1.0d0, 1.0d0], prec=1.0d-12) .and. &
+              (abs(yl(1)) < 1.0d-12) .and. (abs(dyl(1)) < 1.0d-12) .and. &
+              (abs(yl(2)) < 1.0d-12) .and. (abs(dyl(2)) < 1.0d-12)
+      end do
+    end block
 
     call tst_check_passed(has_passed)
     if (.not. has_passed) then
@@ -283,5 +308,18 @@ contains
     deallocate(x, y, dy)
 
   end subroutine test_activation
+
+  !--------------------------------------------------------------------!
+
+  function mish_deriv_ref(x) result(dy)
+    ! derivative of mish as implemented in the aenet-lammps patch
+    implicit none
+    double precision, intent(in) :: x
+    double precision             :: dy
+    double precision :: omega, delta
+    omega = 4*(x+1) + 4*exp(2*x) + exp(3*x) + exp(x)*(4*x+6)
+    delta = 2*exp(x) + exp(2*x) + 2
+    dy = exp(x)*omega/delta**2
+  end function mish_deriv_ref
 
 end program test_feedforward

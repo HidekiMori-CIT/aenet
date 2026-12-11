@@ -181,7 +181,7 @@ set(SRC_FILES
     aenet.f90 aeio.f90 constants.f90 version.F90
     geometry.f90 input.f90 optimize.f90 parallel.F90
     potential.f90 random.f90 sfsetup.f90
-    trainset.f90 pytorchoutput.f90
+    trainset.f90 pytorchoutput.f90 strucsettings.f90
 )
 
 set(EXT_FILES
@@ -197,7 +197,8 @@ set(EXT_FILES
 add_library(aenet_static STATIC ${SRC_FILES} ${EXT_FILES})
 add_library(aenet_shared SHARED ${SRC_FILES} ${EXT_FILES})
 
-set_target_properties(aenet_static PROPERTIES OUTPUT_NAME "aenet")
+set_target_properties(aenet_static PROPERTIES OUTPUT_NAME "aenet"
+    POSITION_INDEPENDENT_CODE ON)
 set_target_properties(aenet_shared PROPERTIES OUTPUT_NAME "aenet"
     VERSION "${PROJECT_VERSION}" SOVERSION "${PROJECT_VERSION_MAJOR}")
 set_source_files_properties(version.F90 PROPERTIES
@@ -258,6 +259,7 @@ add_executable(test_feedforward tests/test_feedforward.f90)
 add_executable(test_geometry tests/test_geometry.f90)
 add_executable(test_lclist tests/test_lclist.f90)
 add_executable(test_sfbasis tests/test_sfbasis.f90)
+add_executable(test_strucset tests/test_strucset.f90)
 add_executable(test_sfsetup tests/test_sfsetup.f90)
 add_executable(test_symmfunc tests/test_symmfunc.f90)
 add_executable(test_xsflib tests/test_xsflib.f90)
@@ -266,13 +268,14 @@ target_link_libraries(test_feedforward PRIVATE aenet_static)
 target_link_libraries(test_geometry PRIVATE aenet_static)
 target_link_libraries(test_lclist PRIVATE aenet_static)
 target_link_libraries(test_sfbasis PRIVATE aenet_static)
+target_link_libraries(test_strucset PRIVATE aenet_static)
 target_link_libraries(test_sfsetup PRIVATE aenet_static)
 target_link_libraries(test_symmfunc PRIVATE aenet_static)
 target_link_libraries(test_xsflib PRIVATE aenet_static)
 
 set_target_properties(
   test_feedforward test_geometry test_lclist test_sfbasis
-  test_sfsetup test_symmfunc test_xsflib
+  test_sfsetup test_symmfunc test_xsflib test_strucset
   PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/unittests
 )
@@ -288,6 +291,8 @@ add_test(NAME lclist:fcc_isolated COMMAND test_lclist test_fcc_isolated)
 add_test(NAME sfbasis:setup COMMAND test_sfbasis test_setup)
 add_test(NAME sfbasis:fcc_rotation COMMAND test_sfbasis test_fcc_rotation)
 add_test(NAME sfbasis:derivatives COMMAND test_sfbasis test_derivatives)
+add_test(NAME sfbasis:versions COMMAND test_sfbasis test_versions)
+add_test(NAME strucset:settings COMMAND test_strucset)
 add_test(NAME sfsetup:IO_chebyshev COMMAND test_sfsetup test_IO_chebyshev)
 add_test(NAME sfsetup:IO_behler2011 COMMAND test_sfsetup test_IO_behler2011)
 add_test(NAME symmfunc:setup COMMAND test_symmfunc test_setup)
@@ -306,8 +311,40 @@ add_custom_target(tools DEPENDS fingerprint.x neighbors.x trnset_info.x trnset2A
 add_custom_target(build_tests
    DEPENDS generate.x train.x predict.x
            test_feedforward test_geometry test_lclist test_sfbasis
-           test_sfsetup test_symmfunc test_xsflib)
+           test_sfsetup test_symmfunc test_xsflib test_strucset)
 add_custom_target(build_all DEPENDS main lib tools build_tests)
+
+# --- LAMMPS interface (aenet-lammps, pair_style aenet) ---
+# `cmake --build <build> --target lammps' copies the static library and
+# a generated Makefile.lammps to AENET_LAMMPS_LIBDIR (<lammps>/lib/aenet
+# when this repository is cloned to <lammps>/lib/aenet/aenet).
+set(AENET_LAMMPS_LIBDIR "${PROJECT_SOURCE_DIR}/.." CACHE PATH
+    "Directory that receives libaenet.a and Makefile.lammps (target lammps)")
+if(CMAKE_Fortran_COMPILER_ID MATCHES "Intel")
+  set(_aenet_lammps_fortran_rt "-lifcore")
+else()
+  set(_aenet_lammps_fortran_rt "-lgfortran")
+endif()
+set(_aenet_lammps_numlib "")
+foreach(_lib IN LISTS LAPACK_LIBRARIES BLAS_LIBRARIES)
+  if(_lib)
+    list(APPEND _aenet_lammps_numlib "${_lib}")
+  endif()
+endforeach()
+list(REMOVE_DUPLICATES _aenet_lammps_numlib)
+string(REPLACE ";" " " _aenet_lammps_numlib "${_aenet_lammps_numlib}")
+file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/lammps/Makefile.lammps"
+     CONTENT "aenet_SYSINC  =\naenet_SYSLIB  = ${_aenet_lammps_fortran_rt} ${_aenet_lammps_numlib}\naenet_SYSPATH =\n")
+add_custom_target(lammps
+  DEPENDS aenet_static
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${AENET_LAMMPS_LIBDIR}"
+  COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:aenet_static>"
+          "${AENET_LAMMPS_LIBDIR}/libaenet.a"
+  COMMAND ${CMAKE_COMMAND} -E copy "${PROJECT_BINARY_DIR}/lammps/Makefile.lammps"
+          "${AENET_LAMMPS_LIBDIR}/Makefile.lammps"
+  COMMAND ${CMAKE_COMMAND} -E echo
+          "Created ${AENET_LAMMPS_LIBDIR}/libaenet.a and Makefile.lammps"
+  VERBATIM)
 
 add_custom_target(list_targets ALL
    COMMAND ${CMAKE_COMMAND} -E echo ""
@@ -323,6 +360,7 @@ add_custom_target(list_targets ALL
    COMMAND ${CMAKE_COMMAND} -E echo "  tools        (Builds all tool executables)"
    COMMAND ${CMAKE_COMMAND} -E echo "  build_all    (Builds all executables, libraries, and tests)"
    COMMAND ${CMAKE_COMMAND} -E echo "  build_tests  (Builds all unit test executables)"
+   COMMAND ${CMAKE_COMMAND} -E echo "  lammps       (Installs libaenet.a + Makefile.lammps for LAMMPS)"
    COMMAND ${CMAKE_COMMAND} -E echo "  test         (Runs the unit tests)"
    COMMAND ${CMAKE_COMMAND} -E echo "  list_targets (Prints this message)"
    COMMAND ${CMAKE_COMMAND} -E echo ""
@@ -333,7 +371,7 @@ set_property(TARGET generate.x train.x predict.x
                     lbfgsb_static aenet_static aenet_shared
                     fingerprint.x neighbors.x trnset_info.x trnset2ASCII.x
                     test_feedforward test_geometry test_lclist test_sfbasis
-                    test_sfsetup test_symmfunc test_xsflib
+                    test_sfsetup test_symmfunc test_xsflib test_strucset
              PROPERTY EXCLUDE_FROM_ALL TRUE)
 
 # add a "test" that builds all test binaries
@@ -351,6 +389,7 @@ set_tests_properties(feedforward:IO feedforward:eval feedforward:activation
                      geometry:isolated geometry:periodic
                      lclist:fcc_primitive lclist:fcc_conventional lclist:fcc_isolated
                      sfbasis:setup sfbasis:fcc_rotation sfbasis:derivatives
+                     sfbasis:versions strucset:settings
                      sfsetup:IO_chebyshev sfsetup:IO_behler2011
                      symmfunc:setup symmfunc:fcc_rotation symmfunc:derivatives
                      xsflib:isolated xsflib:periodic

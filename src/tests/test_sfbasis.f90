@@ -40,7 +40,13 @@ program test_sfbasis
   use sfbasis, only: FingerprintBasis, &
                      new_SFBasis,      &
                      del_SFBasis,      &
-                     sfb_eval
+                     sfb_eval,         &
+                     sfb_set_version,  &
+                     sfb_get_version,  &
+                     aenet_sfb_ver,    &
+                     SFB_VERSION_MIN,  &
+                     SFB_VERSION_MAX,  &
+                     SFB_VERSION_DEFAULT
 
   implicit none
 
@@ -54,6 +60,7 @@ program test_sfbasis
      call test_setup()
      call test_fcc_rotation()
      call test_derivatives()
+     call test_versions()
   else
      call get_command_argument(1, arg)
      select case (trim(arg))
@@ -61,12 +68,15 @@ program test_sfbasis
         write(*, *) "test_setup"
         write(*, *) "test_fcc_rotation"
         write(*, *) "test_derivatives"
+        write(*, *) "test_versions"
      case ("test_setup")
         call test_setup()
      case ("test_fcc_rotation")
         call test_fcc_rotation()
      case ("test_derivatives")
         call test_derivatives()
+     case ("test_versions")
+        call test_versions()
      case default
         write(*, *) "Unknown test: '", trim(arg), "'"
         stop 1
@@ -330,6 +340,157 @@ contains
     call sf_final()
 
   end subroutine test_derivatives
+
+  !--------------------------------------------------------------------!
+  ! descriptor versions (aenet-lammps): version handling, derivatives, !
+  ! smooth cutoff, and that version 0 equals the default descriptor    !
+  !--------------------------------------------------------------------!
+
+  subroutine test_versions()
+
+    implicit none
+
+    integer, parameter :: NMAX = 1000
+    integer, parameter :: GMAX = 100
+
+    integer                             :: nG, nx, ver, stat
+    double precision, dimension(3,3)    :: avec, R
+    double precision, dimension(3,NMAX) :: X
+    double precision, dimension(3)      :: Xi, Xi0
+    integer,          dimension(NMAX)   :: types
+    double precision, dimension(GMAX)   :: G0, G1, G2, Gdef, Gv1
+    double precision, dimension(3,GMAX)      :: dGi0, dGi1
+    double precision, dimension(3,GMAX,NMAX) :: dGj0
+    double precision, dimension(3,GMAX)      :: dGj1
+    double precision, dimension(3,2)    :: X2
+    integer,          dimension(2)      :: t2
+    double precision :: ax, d, rcut
+    double precision, dimension(3,3) :: dd
+    integer :: i, iat
+    logical :: ok, all_ok
+
+    type(FingerprintBasis) :: sfb
+
+    integer, parameter          :: radial_order = 8
+    integer, parameter          :: angular_order = 6
+    double precision, parameter :: radial_Rc = 6.0d0
+    double precision, parameter :: angular_Rc = 5.0d0
+
+    call tst_new("FingerprintBasis Test 4: descriptor versions")
+    all_ok = .true.
+
+    ! default is version 0
+    all_ok = all_ok .and. (sfb_get_version() == SFB_VERSION_DEFAULT)
+    all_ok = all_ok .and. (SFB_VERSION_DEFAULT == 0)
+
+    ! invalid versions are rejected and leave the setting unchanged
+    call sfb_set_version(SFB_VERSION_MAX + 1, stat)
+    all_ok = all_ok .and. (stat /= 0) .and. (sfb_get_version() == 0)
+    call sfb_set_version(SFB_VERSION_MIN - 1, stat)
+    all_ok = all_ok .and. (stat /= 0) .and. (sfb_get_version() == 0)
+
+    ! distorted FCC environment (as in test_derivatives)
+    avec(1:3,1) = (/ 0.0d0, 0.5d0, 0.5d0 /)*2.0d0
+    avec(1:3,2) = (/ 0.5d0, 0.0d0, 0.5d0 /)*2.0d0
+    avec(1:3,3) = (/ 0.5d0, 0.5d0, 0.0d0 /)*2.0d0
+    ax = sqrt(0.3d0)
+    R(1:3,1) = (/ 1.0d0, 0.0d0, 0.0d0 /)
+    R(1:3,2) = (/ 0.0d0,    ax,    ax /)
+    R(1:3,3) = (/ 0.0d0,   -ax,    ax /)
+    avec = matmul(R, avec)
+    Xi0(1:3) = (/ 0.2d0, 0.4d0, 0.6d0 /)
+    nx = NMAX
+    call get_coo(6.0d0, avec, Xi0, nx, X)
+    types(1:nx/2)    = 1
+    types(nx/2+1:nx) = 2
+    Xi0 = Xi0 + (/ 0.1d0, -0.3d0, 0.2d0 /)
+
+    ! reference: descriptor without explicitly setting a version
+    sfb = new_SFBasis(2, ["H ", "He"], radial_order, angular_order, &
+                      radial_Rc, angular_Rc)
+    nG = sfb%N
+    call sfb_eval(sfb, 1, Xi0, nx, types, X, nG, Gdef(1:nG))
+    call del_SFBasis(sfb)
+
+    d = 1.0d-4
+    dd(1,:) = [d, 0.0d0, 0.0d0]
+    dd(2,:) = [0.0d0, d, 0.0d0]
+    dd(3,:) = [0.0d0, 0.0d0, d]
+
+    versions : do ver = SFB_VERSION_MIN, SFB_VERSION_MAX
+       call sfb_set_version(ver, stat)
+       ok = (stat == 0) .and. (sfb_get_version() == ver)
+       sfb = new_SFBasis(2, ["H ", "He"], radial_order, angular_order, &
+                         radial_Rc, angular_Rc)
+       Xi = Xi0
+       call sfb_eval(sfb, 1, Xi, nx, types, X, nG, G0(1:nG), &
+                     dGi0(1:3,1:nG), dGj0(1:3,1:nG,1:nx))
+
+       if (ver == 0) ok = ok .and. tst_equal(G0(1:nG), Gdef(1:nG))
+       if (ver == 1) Gv1(1:nG) = G0(1:nG)
+       if (ver /= 0) ok = ok .and. (maxval(abs(G0(1:nG) - Gdef(1:nG))) > 1.0d-6)
+
+       ! central atom
+       do i = 1, 3
+          Xi = Xi0 - dd(i,:)
+          call sfb_eval(sfb, 1, Xi, nx, types, X, nG, G1(1:nG))
+          Xi = Xi0 + dd(i,:)
+          call sfb_eval(sfb, 1, Xi, nx, types, X, nG, G2(1:nG))
+          dGi1(i,1:nG) = (G2(1:nG) - G1(1:nG))/(2.0d0*d)
+       end do
+       Xi = Xi0
+       ok = ok .and. tst_equal(dGi0(:,1:nG), dGi1(:,1:nG), tol=1.0d-5, prec=1.0d-4)
+
+       ! a deterministic selection of neighbor atoms
+       do iat = 7, nx, 97
+          do i = 1, 3
+             X(:,iat) = X(:,iat) - dd(i,:)
+             call sfb_eval(sfb, 1, Xi, nx, types, X, nG, G1(1:nG))
+             X(:,iat) = X(:,iat) + 2.0d0*dd(i,:)
+             call sfb_eval(sfb, 1, Xi, nx, types, X, nG, G2(1:nG))
+             X(:,iat) = X(:,iat) - dd(i,:)
+             dGj1(i,1:nG) = (G2(1:nG) - G1(1:nG))/(2.0d0*d)
+          end do
+          ok = ok .and. tst_equal(dGj0(:,1:nG,iat), dGj1(:,1:nG), &
+                                  tol=1.0d-5, prec=1.0d-4)
+       end do
+
+       ! smooth cutoff: neighbors just inside the cutoff contribute
+       ! (almost) nothing
+       t2 = [1, 2]
+       rcut = radial_Rc - 1.0d-7
+       X2(:,1) = [rcut, 0.0d0, 0.0d0]
+       X2(:,2) = [0.0d0, rcut, 0.0d0]
+       call sfb_eval(sfb, 1, [0.0d0, 0.0d0, 0.0d0], 2, t2, X2, nG, G1(1:nG))
+       ok = ok .and. (maxval(abs(G1(1:nG))) < 1.0d-8)
+       rcut = angular_Rc - 1.0d-7
+       X2(:,1) = [rcut, 0.0d0, 0.0d0]
+       X2(:,2) = [0.0d0, rcut, 0.0d0]
+       call sfb_eval(sfb, 1, [0.0d0, 0.0d0, 0.0d0], 2, t2, X2, nG, G1(1:nG))
+       ok = ok .and. (maxval(abs(G1(sfb%a_i1:sfb%a_f1))) < 1.0d-8) &
+               .and. (maxval(abs(G1(sfb%a_i2:sfb%a_f2))) < 1.0d-8)
+
+       call del_SFBasis(sfb)
+       if (.not. ok) write(*,'(1x,"version ",I0," failed")') ver
+       all_ok = all_ok .and. ok
+    end do versions
+
+    ! a C host sets the bind(C) variable directly (pair_style aenet);
+    ! the setting must take effect when the basis is created
+    call sfb_set_version(0)
+    aenet_sfb_ver = 1
+    sfb = new_SFBasis(2, ["H ", "He"], radial_order, angular_order, &
+                      radial_Rc, angular_Rc)
+    call sfb_eval(sfb, 1, Xi0, nx, types, X, nG, G0(1:nG))
+    all_ok = all_ok .and. tst_equal(G0(1:nG), Gv1(1:nG))
+    call del_SFBasis(sfb)
+
+    ! restore default
+    call sfb_set_version(SFB_VERSION_DEFAULT)
+
+    call tst_check_passed(all_ok)
+
+  end subroutine test_versions
 
   !------------ auxiliary routine to generate coordinates -------------!
 

@@ -66,6 +66,8 @@ program generate
                       lcl_nmax_nbdist,   &
                       lcl_nbdist_cart
 
+  use sfbasis,  only: sfb_set_version, sfb_version_info
+
   use sfsetup,  only: Setup,                 &
                       read_Setup_parameters, &
                       save_Setup,            &
@@ -185,6 +187,16 @@ program generate
   call initialize(inFile)
 
   inp = read_InpGenerate(inFile)
+  if (.not. inp%init) then
+     write(0,*) 'Error: invalid input file: ', trim(inFile)
+     stop 1
+  end if
+  ! descriptor version (must be set before the basis sets are created)
+  call sfb_set_version(inp%sfb_version)
+  write(*,'(1x,"Chebyshev descriptor version (SFB_VERSION): ",I0)') &
+       inp%sfb_version
+  write(*,'(1x,"  ",A)') trim(sfb_version_info(inp%sfb_version))
+  write(*,*)
   allocate(stp(inp%nTypes))
   call load_symmfunc_setups(inp, stp)
 

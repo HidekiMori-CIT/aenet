@@ -33,6 +33,9 @@ module input
 
   use geometry, only: geo_itype_of_name
 
+  use sfbasis,  only: SFB_VERSION_DEFAULT, &
+                      sfb_version_valid
+
   use io,       only: io_adjustl,  &
                       io_lower,    &
                       io_readnext, &
@@ -102,6 +105,18 @@ module input
      ! trn_param(i)     i-th parameter of the training algorithm       !
      ! do_save_energies if .true. save testing and training energies   !
      !                  of all structures in the reference data set    !
+     ! trn_target       default energy target of structures: 'total'   !
+     !                  (total energy) or 'atomic' (atomic energies)   !
+     ! trn_strucfile    file with per-structure targets and weights    !
+     !                  ('' if not used); see strucsettings.f90        !
+     ! trn_ae_norm      normalization of the atomic-energy loss of a   !
+     !                  structure: 'mean' (over atoms) or 'sum'        !
+     ! trn_ae_atomweights  if .true., the 2nd force component of each  !
+     !                  atom is used as per-atom weight in the atomic- !
+     !                  energy loss                                    !
+     !                                                                 !
+     !----------------------- descriptor version ----------------------!
+     ! sfb_version      Chebyshev descriptor version (see sfbasis.f90) !
      !                                                                 !
      !--------------------- structural relaxation ---------------------!
      ! do_relax         .true. if structural relaxation requested      !
@@ -172,6 +187,12 @@ module input
      integer                                             :: trn_nparams
      double precision,       dimension(:),   allocatable :: trn_param
      logical                                             :: do_save_energies
+     character(len=10)                                   :: trn_target
+     character(len=PATHLEN)                              :: trn_strucfile
+     character(len=10)                                   :: trn_ae_norm
+     logical                                             :: trn_ae_atomweights
+
+     integer                                             :: sfb_version
 
      character(len=PATHLEN), dimension(:),   allocatable :: setupFile
 
@@ -247,6 +268,12 @@ contains
     inp%trn_maxenergy    = huge(1.0d0)
     inp%trn_nparams      = 0
     inp%do_save_energies = .false.
+    inp%trn_target       = 'total'
+    inp%trn_strucfile    = ''
+    inp%trn_ae_norm      = 'mean'
+    inp%trn_ae_atomweights = .false.
+
+    inp%sfb_version  = SFB_VERSION_DEFAULT
 
     inp%T            = 0.0d0
     inp%T_final      = 0.0d0
@@ -308,6 +335,11 @@ contains
     call inp_read_value(u, 'output', inp%outFileName)
     call inp_read_value(u, 'timing', inp%do_timing)
     call inp_read_value(u, 'debug',  inp%do_debug)
+    call inp_read_sfb_version(inp, u, stat)
+    if (stat /= S_OK) then
+       close(u)
+       return
+    end if
     call inp_read_files(inp, u, iline, countonly=.true.)
     call inp_read_verbosity(inp, u)
 
@@ -348,9 +380,39 @@ contains
     call inp_read_value(u, 'timing',        inp%do_timing)
     call inp_read_value(u, 'debug',         inp%do_debug)
     call inp_read_value(u, 'save_energies', inp%do_save_energies)
+    call inp_read_value(u, 'energy_target', inp%trn_target)
+    call inp_read_value(u, 'structure_settings', inp%trn_strucfile)
+    call inp_read_value(u, 'atomic_energy_norm', inp%trn_ae_norm)
+    call inp_read_value(u, 'atomic_energy_weights', inp%trn_ae_atomweights)
     call inp_read_verbosity(inp, u)
 
     close(u)
+
+    inp%trn_target  = io_lower(adjustl(inp%trn_target))
+    select case(trim(inp%trn_target))
+    case('total', 't', 'te')
+       inp%trn_target = 'total'
+    case('atomic', 'a', 'ae')
+       inp%trn_target = 'atomic'
+    case default
+       write(0,*) "Error: invalid ENERGY_TARGET `", trim(inp%trn_target), &
+                  "' (valid: total, atomic)"
+       return
+    end select
+
+    inp%trn_ae_norm = io_lower(adjustl(inp%trn_ae_norm))
+    select case(trim(inp%trn_ae_norm))
+    case('mean', 'sum')
+       continue
+    case default
+       write(0,*) "Error: invalid ATOMIC_ENERGY_NORM `", &
+                  trim(inp%trn_ae_norm), "' (valid: mean, sum)"
+       return
+    end select
+
+    if (len_trim(inp%trn_strucfile) > 0) then
+       call aeio_assert_file_exists(trim(inp%trn_strucfile))
+    end if
 
     inp%init = .true.
 
@@ -392,6 +454,11 @@ contains
     call inp_read_value(u, 'timing', inp%do_timing)
     call inp_read_value(u, 'print_atomic_energies', inp%print_atomic_energies)
     call inp_read_value(u, 'debug',  inp%do_debug)
+    call inp_read_sfb_version(inp, u, stat)
+    if (stat /= S_OK) then
+       close(u)
+       return
+    end if
     call inp_read_relax(inp, u, iline)
     call inp_read_files(inp, u, iline)
     call inp_read_verbosity(inp, u)
@@ -462,6 +529,11 @@ contains
     call inp_read_value(u, 'ensemble',    inp%ensemble)
     call inp_read_value(u, 'debug',       inp%do_debug)
     call inp_read_value(u, 'relax_final', inp%mc_relax_final)
+    call inp_read_sfb_version(inp, u, stat)
+    if (stat /= S_OK) then
+       close(u)
+       return
+    end if
     call inp_read_temperature(inp, u, iline, stat)
     call inp_read_relax(inp, u, iline)
     call inp_read_files(inp, u, iline)
@@ -476,6 +548,34 @@ contains
     inp%init = .true.
 
   end function read_InpMC
+
+  !--------------------------------------------------------------------!
+  ! SFB_VERSION n  --  Chebyshev descriptor version (see sfbasis.f90)  !
+  ! Must agree between generate.x and predict.x (and pair_style aenet  !
+  ! vNN in LAMMPS) for the same potential.                             !
+  !--------------------------------------------------------------------!
+
+  subroutine inp_read_sfb_version(inp, unit, stat)
+
+    implicit none
+
+    type(InputData), intent(inout) :: inp
+    integer,         intent(in)    :: unit
+    integer,         intent(out)   :: stat
+
+    integer :: istat
+
+    stat = S_OK
+    call inp_read_value(unit, 'sfb_version', inp%sfb_version, istat)
+    if (istat == S_NOT) then
+       call inp_read_value(unit, 'descriptor_version', inp%sfb_version, istat)
+    end if
+    if (.not. sfb_version_valid(inp%sfb_version)) then
+       write(0,'(1x,"Error: invalid SFB_VERSION ",I0)') inp%sfb_version
+       stat = S_ERROR
+    end if
+
+  end subroutine inp_read_sfb_version
 
   !--------------------------------------------------------------------!
 

@@ -525,13 +525,20 @@ contains
        i1 = i1 + 1
     end do
 
-    read(string(i1:i2), *) val
-
     pos = scan(string(i1:i2), ' ')
     if (pos == 0) then
        pos = i2 + 1
     else
        pos = pos + i1 - 1
+    end if
+
+    if ((string(i1:i1) == '"') .or. (string(i1:i1) == "'")) then
+       ! quoted string: let list-directed input remove the quotes
+       read(string(i1:i2), *) val
+    else
+       ! take the token verbatim; list-directed input would stop at
+       ! '/' (e.g., in file paths such as ../data/file) and at ','
+       val = string(i1:pos-1)
     end if
 
 

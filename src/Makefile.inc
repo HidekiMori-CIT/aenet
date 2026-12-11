@@ -35,7 +35,7 @@ OBJECTS  = version.o aenet.o aeio.o chebyshev.o constants.o feedforward.o \
            geometry.o \
            input.o io.o lclist.o optimize.o parallel.o potential.o random.o \
            sfbasis.o sfsetup.o sortlib.o symmfunc.o timing.o trainset.o \
-		   xsflib.o pytorchoutput.o
+		   xsflib.o pytorchoutput.o strucsettings.o
 
 PICOBJECTS  = version_pic.o aenet_pic.o aeio_pic.o chebyshev_pic.o \
               constants_pic.o \
@@ -43,7 +43,7 @@ PICOBJECTS  = version_pic.o aenet_pic.o aeio_pic.o chebyshev_pic.o \
               lclist_pic.o optimize_pic.o parallel_pic.o potential_pic.o \
               random_pic.o sfbasis_pic.o sfsetup_pic.o sortlib_pic.o \
               symmfunc_pic.o timing_pic.o trainset_pic.o xsflib_pic.o \
-			  pytorchoutput_pic.o
+			  pytorchoutput_pic.o strucsettings_pic.o
 
 #------------------------------ targets -------------------------------#
 
@@ -62,7 +62,7 @@ version := $(shell cat VERSION)
 #------------------------------- rules --------------------------------#
 
 .SUFFIXES: .f90 .o .mod $(SUFFIXES)
-.PHONY : veryclean clean tags all generate train predict lib
+.PHONY : veryclean clean tags all generate train predict lib lammps
 
 all      : $(TARGETS)
 generate : $(TARGET1)
@@ -106,6 +106,30 @@ libaenet.a : $(OBJECTS) Makefile.inc
 libaenet.so : $(PICOBJECTS) Makefile.inc
 	$(LIBLD) $(LIBFLAGS) $(PICOBJECTS) $(LIBLIB) -o $@
 
+#-------------------------- LAMMPS interface --------------------------#
+# `make -f makefiles/Makefile.<variant> lammps' creates the static
+# library libaenet.a (from position-independent objects, so that both
+# static and shared LAMMPS builds work) and the linker settings file
+# Makefile.lammps in LAMMPS_LIBDIR.  The default assumes that this
+# repository was cloned to <lammps>/lib/aenet/aenet, as described in
+# https://github.com/HidekiMori-CIT/aenet-lammps
+#
+# LAMMPS_LIBDIR   target directory (default: ../.. = <lammps>/lib/aenet)
+# LAMMPS_SYSLIB   libraries LAMMPS must link in addition to libaenet.a
+#                 (Fortran runtime and BLAS/LAPACK); set per compiler
+#                 in makefiles/Makefile.* where -lgfortran is wrong.
+
+LAMMPS_LIBDIR ?= ../..
+LAMMPS_SYSLIB ?= -lgfortran $(NUMLIB)
+
+lammps : $(PICOBJECTS) Makefile.inc
+	rm -f $(LAMMPS_LIBDIR)/libaenet.a
+	$(AR) $(ARFLAGS) $(LAMMPS_LIBDIR)/libaenet.a $(PICOBJECTS)
+	@echo "aenet_SYSINC  ="                   >  $(LAMMPS_LIBDIR)/Makefile.lammps
+	@echo "aenet_SYSLIB  = $(LAMMPS_SYSLIB)"  >> $(LAMMPS_LIBDIR)/Makefile.lammps
+	@echo "aenet_SYSPATH ="                   >> $(LAMMPS_LIBDIR)/Makefile.lammps
+	@echo "Created $(LAMMPS_LIBDIR)/libaenet.a and $(LAMMPS_LIBDIR)/Makefile.lammps"
+
 veryclean: clean
 	for f in $(TARGETS); do rm -f $$f-*; done
 	if [ -e libaenet.a ]; then rm -f libaenet.a; fi
@@ -136,12 +160,28 @@ include ./tools/Makefile.inc
 aeio.o        : io.o
 aenet.o       : aeio.o chebyshev.o geometry.o io.o lclist.o potential.o sfbasis.o sfsetup.o timing.o
 geometry.o    : aeio.o constants.o io.o xsflib.o
-input.o       : aeio.o geometry.o io.o
+input.o       : aeio.o geometry.o io.o sfbasis.o
 lclist.o      : sortlib.o
 optimize.o    : feedforward.o io.o parallel.o random.o sortlib.o trainset.o
 parallel.o    : aeio.o io.o input.o feedforward.o potential.o sfsetup.o trainset.o
 potential.o   : aeio.o geometry.o io.o feedforward.o sfsetup.o trainset.o
 sfbasis.o     : io.o chebyshev.o
 sfsetup.o     : aeio.o io.o sfbasis.o symmfunc.o
+strucsettings.o : aeio.o io.o
 trainset.o    : aeio.o io.o sfsetup.o
 xsflib.o      : io.o
+
+# position-independent objects (lib, lammps)
+aeio_pic.o : io_pic.o
+aenet_pic.o : aeio_pic.o chebyshev_pic.o geometry_pic.o io_pic.o lclist_pic.o potential_pic.o sfbasis_pic.o sfsetup_pic.o timing_pic.o
+geometry_pic.o : aeio_pic.o constants_pic.o io_pic.o xsflib_pic.o
+input_pic.o : aeio_pic.o geometry_pic.o io_pic.o sfbasis_pic.o
+lclist_pic.o : sortlib_pic.o
+optimize_pic.o : feedforward_pic.o io_pic.o parallel_pic.o random_pic.o sortlib_pic.o trainset_pic.o
+parallel_pic.o : aeio_pic.o io_pic.o input_pic.o feedforward_pic.o potential_pic.o sfsetup_pic.o trainset_pic.o
+potential_pic.o : aeio_pic.o geometry_pic.o io_pic.o feedforward_pic.o sfsetup_pic.o trainset_pic.o
+sfbasis_pic.o : io_pic.o chebyshev_pic.o
+sfsetup_pic.o : aeio_pic.o io_pic.o sfbasis_pic.o symmfunc_pic.o
+strucsettings_pic.o : aeio_pic.o io_pic.o
+trainset_pic.o : aeio_pic.o io_pic.o sfsetup_pic.o
+xsflib_pic.o : io_pic.o

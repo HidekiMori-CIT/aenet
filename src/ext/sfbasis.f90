@@ -26,6 +26,8 @@
 
 module sfbasis
 
+  use, intrinsic :: iso_c_binding, only: c_int
+
   use io, only: io_unit
 
   use chebyshev, only: chebyshev_polynomial, &
@@ -46,7 +48,11 @@ module sfbasis
             sfb_set_typespin,       &
             sfb_eval,               &
             sfb_reconstruct_radial, &
-            sfb_reconstruct_angular
+            sfb_reconstruct_angular, &
+            sfb_set_version,        &
+            sfb_get_version,        &
+            sfb_version_valid,      &
+            sfb_version_info
 
   type, public :: FingerprintBasis
      logical                                       :: initialized = .false.
@@ -73,6 +79,48 @@ module sfbasis
   double precision, parameter, private :: PI_INV = 1.0d0/PI
   double precision, parameter, private :: PI2    = 2.0d0*PI
   double precision, parameter, private :: EPS    = 1.0d-12
+
+  !--------------------------------------------------------------------!
+  ! Descriptor (Chebyshev basis) version                               !
+  !                                                                    !
+  ! The version selects the angular basis domain and the cutoff        !
+  ! functions.  It originates from the aenet-lammps package            !
+  ! (https://github.com/HidekiMori-CIT/aenet-lammps), where it is set  !
+  ! by the `vNN' keyword of pair_style aenet.                          !
+  !                                                                    !
+  !  -1 : Chebyshev expansion of cos(theta) on [0,pi]                  !
+  !       (angular domain of aenet <= 2.0.3), cosine cutoff            !
+  !   0 : Chebyshev expansion of cos(theta) on [-1,1], cosine cutoff   !
+  !       (aenet >= 2.0.4 default; identical to the unpatched code)    !
+  !   1 : expansion of (cos(theta)+1)/2, cosine cutoff                 !
+  !   2 : as 1; polynomial cutoff  fc = 1 + h x^(h+1) - (h+1) x^h,     !
+  !       x = R/Rc, h = 3 (radial) and h = 5 (angular)                 !
+  !   3 : as 1; radial polynomial cutoff (h = 3), angular cutoff       !
+  !       fc = y^2/(1 + y^2), y = (R - Rc)/h, h = 1.25                 !
+  !                                                                    !
+  ! aenet_sfb_ver is C-interoperable so that a C/C++ host (e.g.,       !
+  ! LAMMPS) can set it before potentials are loaded.  The derived      !
+  ! settings are (re)applied whenever a basis is created or loaded,    !
+  ! and by sfb_set_version().  The version is a global setting that    !
+  ! applies to all basis sets of the process.                          !
+  !--------------------------------------------------------------------!
+
+  integer, parameter, public :: SFB_VERSION_MIN     = -1
+  integer, parameter, public :: SFB_VERSION_MAX     =  3
+  integer, parameter, public :: SFB_VERSION_DEFAULT =  0
+
+  integer(kind=c_int), bind(C, name='aenet_sfb_ver'), public :: &
+       aenet_sfb_ver = int(SFB_VERSION_DEFAULT, kind=c_int)
+
+  ! derived settings (see sfb_apply_version)
+  !   switch_sfb  : angular basis domain (-1, 0, 1)
+  !   kfc_r/kfc_a : cutoff function type (radial/angular) for sfb_fc
+  !   r_h/a_h     : cutoff function parameter (radial/angular)
+  integer,          private :: switch_sfb = 0
+  integer,          private :: kfc_r = 0
+  integer,          private :: kfc_a = 0
+  double precision, private :: r_h = 1.5d0
+  double precision, private :: a_h = 1.5d0
 
 contains
 
@@ -146,6 +194,8 @@ contains
        s = s + 1
     end do
 
+    call sfb_apply_version()
+
     sfb%initialized = .true.
 
   end function new_SFBasis
@@ -187,6 +237,8 @@ contains
     frmt = '(' // trim(adjustl(frmt))  // '(A2,1x))'
     write(*,frmt) sfb%atom_types
     write(*,'(" Total number of basis functions: ", I3)') sfb%N
+    write(*,'(" Descriptor version: ",I0," (",A,")")') &
+         sfb_get_version(), trim(sfb_version_info(sfb_get_version()))
 
   end subroutine sfb_print_info
 
@@ -327,6 +379,7 @@ contains
     else
        sfb%multi = .false.
     end if
+    call sfb_apply_version()
     sfb%initialized = .true.
 
     if (.not. present(unit)) close(u)
@@ -427,6 +480,7 @@ contains
     else
        sfb%multi = .false.
     end if
+    call sfb_apply_version()
     sfb%initialized = .true.
 
     if (.not. present(unit)) close(u)
@@ -688,6 +742,126 @@ contains
   end subroutine sfb_reconstruct_angular
 
 
+  !--------------------------------------------------------------------!
+  !                   descriptor version management                    !
+  !--------------------------------------------------------------------!
+
+  function sfb_version_valid(version) result(valid)
+
+    implicit none
+
+    integer, intent(in) :: version
+    logical             :: valid
+
+    valid = ((version >= SFB_VERSION_MIN) .and. (version <= SFB_VERSION_MAX))
+
+  end function sfb_version_valid
+
+  !--------------------------------------------------------------------!
+
+  subroutine sfb_set_version(version, stat)
+
+    implicit none
+
+    integer,           intent(in)  :: version
+    integer, optional, intent(out) :: stat
+
+    if (.not. sfb_version_valid(version)) then
+       write(0,'(1x,"Error: invalid descriptor version ",I0,'// &
+            '" (valid: ",I0," to ",I0,").")') &
+            version, SFB_VERSION_MIN, SFB_VERSION_MAX
+       if (present(stat)) stat = 1
+       return
+    end if
+
+    aenet_sfb_ver = int(version, kind=c_int)
+    call sfb_apply_version()
+    if (present(stat)) stat = 0
+
+  end subroutine sfb_set_version
+
+  !--------------------------------------------------------------------!
+
+  function sfb_get_version() result(version)
+
+    implicit none
+
+    integer :: version
+
+    version = int(aenet_sfb_ver)
+
+  end function sfb_get_version
+
+  !--------------------------------------------------------------------!
+
+  function sfb_version_info(version) result(info)
+
+    implicit none
+
+    integer, intent(in) :: version
+    character(len=80)   :: info
+
+    select case(version)
+    case(-1)
+       info = 'cos(theta) on [0,pi] (aenet <= 2.0.3), cosine cutoff'
+    case(0)
+       info = 'cos(theta) on [-1,1], cosine cutoff (aenet default)'
+    case(1)
+       info = '(cos(theta)+1)/2, cosine cutoff'
+    case(2)
+       info = '(cos(theta)+1)/2, polynomial cutoff (h=3/5)'
+    case(3)
+       info = '(cos(theta)+1)/2, poly. radial (h=3)/rational angular cutoff (h=1.25)'
+    case default
+       info = 'invalid version'
+    end select
+
+  end function sfb_version_info
+
+  !--------------------------------------------------------------------!
+  ! derive the internal switches from aenet_sfb_ver                    !
+  !--------------------------------------------------------------------!
+
+  subroutine sfb_apply_version()
+
+    implicit none
+
+    if (.not. sfb_version_valid(int(aenet_sfb_ver))) then
+       write(0,'(1x,"Warning: invalid descriptor version ",I0,'// &
+            '"; falling back to version ",I0,".")') &
+            aenet_sfb_ver, SFB_VERSION_DEFAULT
+       aenet_sfb_ver = int(SFB_VERSION_DEFAULT, kind=c_int)
+    end if
+
+    select case(int(aenet_sfb_ver))
+    case(-1)
+       switch_sfb = -1
+       kfc_r = 0
+       kfc_a = 0
+    case(0)
+       switch_sfb = 0
+       kfc_r = 0
+       kfc_a = 0
+    case(1)
+       switch_sfb = 1
+       kfc_r = 0
+       kfc_a = 0
+    case(2)
+       switch_sfb = 1
+       kfc_r = 1
+       kfc_a = 1
+       r_h = 3.0d0
+       a_h = 5.0d0
+    case(3)
+       switch_sfb = 1
+       kfc_r = 1
+       kfc_a = 2
+       r_h = 3.0d0
+       a_h = 1.25d0
+    end select
+
+  end subroutine sfb_apply_version
+
   !======================== private/auxiliary =========================!
 
 
@@ -716,37 +890,61 @@ contains
   !====================================================================!
 
 
-  function sfb_fc(Rij, Rc) result(fc)
+  function sfb_fc(Rij, Rc, kfc, h) result(fc)
 
     implicit none
 
-    double precision, intent(in) :: Rij, Rc
+    double precision, intent(in) :: Rij, Rc, h
+    integer,intent(in)           :: kfc
     double precision             :: fc
+
+    double precision :: x
 
     if (Rij >= Rc) then
        fc  = 0.0d0
     else
-       fc  =  0.5d0*(cos(PI/Rc*Rij) + 1.0d0)
+       select case (kfc)
+       case(1)
+          ! polynomial cutoff, x = Rij/Rc
+          fc  = 1.d0 + h*(Rij/Rc)**(h+1) - (h+1)*(Rij/Rc)**(h)
+       case(2)
+          ! rational cutoff, x = (Rij - Rc)/h
+          x  = (Rij - Rc)/h
+          fc  = x**2/(1.0d0 + x**2)
+       case default
+          ! cosine cutoff
+          fc  =  0.5d0*(cos(PI/Rc*Rij) + 1.0d0)
+       end select
     end if
 
   end function sfb_fc
 
   !--------------------------------------------------------------------!
 
-  function sfb_fc_d1(Rij, Rc) result(dfc)
+  function sfb_fc_d1(Rij, Rc, kfc, h) result(dfc)
 
     implicit none
 
-    double precision, intent(in) :: Rij, Rc
+    double precision, intent(in) :: Rij, Rc, h
+    integer,intent(in)           :: kfc
     double precision             :: dfc
 
+    double precision :: x
     double precision :: a
 
     if (Rij >= Rc) then
        dfc = 0.0d0
     else
-       a = PI/Rc
-       dfc = -0.5d0*a*sin(a*Rij)
+       select case (kfc)
+       case(1)
+          dfc = (h*(h+1)*(Rij/Rc)**(h) - (h+1)*h*(Rij/Rc)**(h-1))/Rc
+       case(2)
+          x  = (Rij - Rc)/h
+          dfc = 2.0d0*x/(1.0d0 + x**2)**2/h
+       case default
+          a = PI/Rc
+          dfc = -0.5d0*a*sin(a*Rij)
+       end select
     end if
 
   end function sfb_fc_d1
@@ -776,13 +974,13 @@ contains
 
     call sfb_assert_init(sfb)
 
-    w_ij = sfb_fc(d_ij, sfb%r_Rc)
+    w_ij = sfb_fc(d_ij, sfb%r_Rc, kfc_r, r_h)
     f = chebyshev_polynomial(d_ij, 0.0d0, sfb%r_Rc, sfb%r_order)
 
     values(1:sfb%r_N) = w_ij*f(1:sfb%r_N)
 
     if (present(deriv_i) .and. present(deriv_j)) then
-       dw_ij = sfb_fc_d1(d_ij, sfb%r_Rc)
+       dw_ij = sfb_fc_d1(d_ij, sfb%r_Rc, kfc_r, r_h)
        df = chebyshev_polynomial_d1(d_ij, 0.0d0, sfb%r_Rc, sfb%r_order)
        forall (i=1:sfb%r_N)
           deriv_i(:,i) = -R_ij/d_ij*(dw_ij*f(i) + w_ij*df(i))
@@ -816,20 +1014,37 @@ contains
     double precision, dimension(3)       :: di_w_ijk, dj_w_ijk, dk_w_ijk
     integer                              :: i
 
+    double precision                     :: h_cos
+
     call sfb_assert_init(sfb)
 
-    fc_j = sfb_fc(d_ij, sfb%a_Rc)
-    fc_k = sfb_fc(d_ik, sfb%a_Rc)
+    fc_j = sfb_fc(d_ij, sfb%a_Rc, kfc_a, a_h)
+    fc_k = sfb_fc(d_ik, sfb%a_Rc, kfc_a, a_h)
     w_ijk = fc_j*fc_k
-
-    f = chebyshev_polynomial(cos_ijk, -1.0d0, 1.0d0, sfb%a_order)
+    select case(switch_sfb)
+    case(-1)
+       f = chebyshev_polynomial(cos_ijk,  0.0d0, PI, sfb%a_order)
+    case(0)
+       f = chebyshev_polynomial(cos_ijk, -1.0d0, 1.0d0, sfb%a_order)
+    case default
+       ! versions >= 1: expand (cos+1)/2 on [-1,1]
+       h_cos = 0.5d0*(cos_ijk+1.d0)
+       f = chebyshev_polynomial(h_cos, -1.d0, 1.d0, sfb%a_order)
+    end select
 
     values(1:sfb%a_N) = w_ijk*f
 
     if (present(deriv_i) .and. present(deriv_j) .and. present(deriv_k)) then
-       dfc_j = sfb_fc_d1(d_ij, sfb%a_Rc)
-       dfc_k = sfb_fc_d1(d_ik, sfb%a_Rc)
-       df = chebyshev_polynomial_d1(cos_ijk, -1.0d0, 1.0d0, sfb%a_order)
+       dfc_j = sfb_fc_d1(d_ij, sfb%a_Rc, kfc_a, a_h)
+       dfc_k = sfb_fc_d1(d_ik, sfb%a_Rc, kfc_a, a_h)
+       select case(switch_sfb)
+       case(-1)
+          df = chebyshev_polynomial_d1(cos_ijk,  0.0d0, PI, sfb%a_order)
+       case(0)
+          df = chebyshev_polynomial_d1(cos_ijk, -1.0d0, 1.0d0, sfb%a_order)
+       case default
+          df = 0.5d0*chebyshev_polynomial_d1(h_cos, -1.0d0, 1.d0, sfb%a_order)
+       end select
        id_ij2 = 1.0d0/(d_ij*d_ij)
        id_ik2 = 1.0d0/(d_ik*d_ik)
        id_ij_ik = 1.0d0/(d_ij*d_ik)

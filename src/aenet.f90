@@ -66,7 +66,9 @@ module aenet
                          sfb_set_typeid,         &
                          sfb_set_typespin,       &
                          sfb_eval,               &
-                         sfb_reconstruct_radial
+                         sfb_reconstruct_radial, &
+                         sfb_set_version,        &
+                         sfb_get_version
 
   use sfsetup,     only: stp_init,            &
                          stp_final,           &
@@ -94,7 +96,9 @@ module aenet
             aenet_sfb_init,                 &
             aenet_sfb_final,                &
             aenet_sfb_eval,                 &
-            aenet_sfb_reconstruct_radial
+            aenet_sfb_reconstruct_radial,   &
+            aenet_set_sfb_version,          &
+            aenet_get_sfb_version
 
   !---------------------------- constants -----------------------------!
 
@@ -366,6 +370,46 @@ contains
     end do
 
   end function aenet_all_loaded
+
+  !--------------------------------------------------------------------!
+  !                   descriptor (Chebyshev) version                   !
+  !                                                                    !
+  ! Must be set before aenet_load_potential(); see sfbasis.f90 for the !
+  ! available versions.  Equivalent to assigning the C global          !
+  ! `aenet_sfb_ver' (as done by pair_style aenet of aenet-lammps).     !
+  !--------------------------------------------------------------------!
+
+  subroutine aenet_set_sfb_version(version, stat) &
+       bind(C, name='aenet_set_sfb_version')
+
+    implicit none
+
+    integer(kind=c_int), value, intent(in)  :: version
+    integer(kind=c_int),        intent(out) :: stat
+
+    integer :: istat
+
+    call sfb_set_version(int(version), istat)
+    if (istat == 0) then
+       stat = AENET_OK
+    else
+       stat = AENET_ERR_INIT
+    end if
+
+  end subroutine aenet_set_sfb_version
+
+  !--------------------------------------------------------------------!
+
+  function aenet_get_sfb_version() result(version) &
+       bind(C, name='aenet_get_sfb_version')
+
+    implicit none
+
+    integer(kind=c_int) :: version
+
+    version = int(sfb_get_version(), kind=c_int)
+
+  end function aenet_get_sfb_version
 
   !--------------------------------------------------------------------!
   !                            information                             !

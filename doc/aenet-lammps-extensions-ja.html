@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ænet フォーク拡張機能マニュアル（aenet-lammps 統合・原子エネルギー学習・構造重み）</title>
+<style>
+  :root { --fg:#1d2329; --muted:#5b6670; --accent:#1f5f99; --bg:#ffffff; --code:#f4f6f8; --line:#d9dee3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg:#e6e9ec; --muted:#a3adb7; --accent:#7fb6ea; --bg:#16191c; --code:#22272c; --line:#3a4148; }
+  }
+  html { background:var(--bg); color:var(--fg); }
+  body { font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif;
+         line-height:1.75; max-width:56rem; margin:0 auto; padding:2rem 1.25rem 4rem; }
+  h1 { font-size:1.6rem; border-bottom:3px solid var(--accent); padding-bottom:.4rem; }
+  h2 { font-size:1.3rem; margin-top:2.4rem; border-left:5px solid var(--accent); padding-left:.6rem; }
+  h3 { font-size:1.08rem; margin-top:1.6rem; }
+  a { color:var(--accent); }
+  code { font-family:"SFMono-Regular",Menlo,Consolas,monospace; background:var(--code);
+         padding:.08rem .3rem; border-radius:3px; font-size:.92em; }
+  pre { background:var(--code); padding:.8rem 1rem; border-radius:6px; overflow-x:auto;
+        line-height:1.45; border:1px solid var(--line); }
+  pre code { background:none; padding:0; }
+  table { border-collapse:collapse; width:100%; margin:.8rem 0; font-size:.94rem; }
+  th, td { border:1px solid var(--line); padding:.4rem .6rem; text-align:left; vertical-align:top; }
+  th { background:var(--code); }
+  .note { border:1px solid var(--line); border-left:5px solid #c58b00; padding:.6rem .9rem;
+          border-radius:4px; margin:1rem 0; }
+  .muted { color:var(--muted); font-size:.92rem; }
+  nav ol { padding-left:1.4rem; }
+</style>
+</head>
+<body>
+
+<h1>ænet フォーク拡張機能マニュアル</h1>
+<p class="muted">対象: <a href="https://github.com/HidekiMori-CIT/aenet">HidekiMori-CIT/aenet</a>（ænet 2.0.5 ベース）／ 作成日 2026-12-11</p>
+
+<p>このフォークは ænet 2.0.5 に以下を追加したものです。新しいキーワードを指定しない限り、
+<code>generate.x</code>・<code>train.x</code>・<code>predict.x</code> の動作は元の ænet 2.0.5 と同じです
+（学習データファイル、学習履歴、ネットワークファイルがビット単位で一致することを確認済み）。</p>
+<ul>
+  <li><a href="https://github.com/HidekiMori-CIT/aenet-lammps">aenet-lammps</a> パッチの統合：
+      Chebyshev 記述子のバージョン選択（<code>SFB_VERSION</code>）、活性化関数 <code>swish</code>/<code>mish</code>、
+      パッチ不要の LAMMPS 用ライブラリ作成ターゲット</li>
+  <li>原子エネルギーによる直接学習（<code>ENERGY_TARGET atomic</code>）</li>
+  <li>構造ごとの学習対象（全エネルギー／原子エネルギー）と重みの指定（<code>STRUCTURE_SETTINGS</code>）</li>
+</ul>
+
+<nav>
+<h2>目次</h2>
+<ol>
+  <li><a href="#build">インストールと LAMMPS 用ライブラリ</a></li>
+  <li><a href="#sfb">記述子バージョンの選択（SFB_VERSION）</a></li>
+  <li><a href="#act">活性化関数 swish / mish</a></li>
+  <li><a href="#ae">原子エネルギーによる学習</a></li>
+  <li><a href="#settings">構造ごとの学習対象と重み</a></li>
+  <li><a href="#output">出力の見方</a></li>
+  <li><a href="#examples">入力例</a></li>
+  <li><a href="#notes">注意事項</a></li>
+  <li><a href="#validation">検証結果</a></li>
+  <li><a href="#refs">参考文献</a></li>
+</ol>
+</nav>
+
+<h2 id="build">1. インストールと LAMMPS 用ライブラリ</h2>
+
+<h3>1.1 ænet 本体（CMake）</h3>
+<pre><code>git clone https://github.com/HidekiMori-CIT/aenet.git
+cd aenet
+cmake -S . -B build -DBUILD_AENET=ON -DCMAKE_Fortran_COMPILER=gfortran
+cmake --build build --target main          # generate.x, train.x, predict.x
+cmake --build build --target build_tests   # 単体テスト（ctest --test-dir build で実行）</code></pre>
+<p>MPI 版は <code>-DUSE_MPI=ON</code> を付けます。従来の Makefile も使えます
+（<code>cd src; make -f makefiles/Makefile.gfortran_serial</code>）。</p>
+
+<h3>1.2 LAMMPS（pair_style aenet）用ライブラリ</h3>
+<p>以前は aenet に <code>aenet_lammps.patch</code> を当てる必要がありましたが、このフォークでは不要です。
+aenet-lammps の README と同じ配置（<code>&lt;lammps&gt;/lib/aenet/aenet</code>）にこのリポジトリを clone し、
+<code>lammps</code> ターゲットを実行します。</p>
+<pre><code>cp -r aenet-lammps/USER-AENET  &lt;lammps&gt;/src/
+cp -r aenet-lammps/aenet       &lt;lammps&gt;/lib/
+cd &lt;lammps&gt;/lib/aenet
+git clone https://github.com/HidekiMori-CIT/aenet.git
+cd aenet/src
+make -f makefiles/Makefile.gfortran_serial lammps
+#   -> &lt;lammps&gt;/lib/aenet/libaenet.a と Makefile.lammps が作成される
+cd &lt;lammps&gt;/src
+make yes-user-aenet
+make serial        # または make mpi</code></pre>
+<ul>
+  <li><code>libaenet.a</code> は位置独立コード（-fPIC）で作られるため、LAMMPS を共有ライブラリとしてビルドする場合もそのまま使えます。</li>
+  <li>出力先は <code>LAMMPS_LIBDIR=&lt;dir&gt;</code>、追加リンクライブラリは <code>LAMMPS_SYSLIB="..."</code> で変更できます
+      （Intel コンパイラ用 Makefile では <code>-lifcore</code> を設定済み）。</li>
+  <li>MPI 版の Makefile ではなく、シリアル版の Makefile を使ってください。</li>
+  <li>CMake の場合：<br>
+      <code>cmake -S . -B build -DBUILD_AENET=ON -DAENET_LAMMPS_LIBDIR=&lt;lammps&gt;/lib/aenet</code><br>
+      <code>cmake --build build --target lammps</code></li>
+</ul>
+
+<h2 id="sfb">2. 記述子バージョンの選択（SFB_VERSION）</h2>
+<p><code>generate.in</code> と <code>predict.in</code> に次のキーワードを書くと、Chebyshev 記述子のバージョンを選べます。
+LAMMPS の <code>pair_coeff * * v03 Fe ...</code> の <code>v03</code> が <code>SFB_VERSION 3</code> に対応します。</p>
+<pre><code>SFB_VERSION 3</code></pre>
+
+<table>
+  <tr><th>n</th><th>角度部の展開変数</th><th>動径カットオフ</th><th>角度カットオフ</th></tr>
+  <tr><td>-1</td><td>cos θ を [0, π] で展開（ænet 2.0.3 以前の挙動）</td><td>余弦型</td><td>余弦型</td></tr>
+  <tr><td>0</td><td>cos θ を [-1, 1] で展開（<b>既定値</b>、標準の ænet）</td><td>余弦型</td><td>余弦型</td></tr>
+  <tr><td>1</td><td>(cos θ + 1)/2</td><td>余弦型</td><td>余弦型</td></tr>
+  <tr><td>2</td><td>(cos θ + 1)/2</td><td>多項式型 h = 3</td><td>多項式型 h = 5</td></tr>
+  <tr><td>3</td><td>(cos θ + 1)/2</td><td>多項式型 h = 3</td><td>有理型 y²/(1+y²), y = (R − R<sub>c</sub>)/1.25</td></tr>
+</table>
+<p>多項式型カットオフ：f<sub>c</sub> = 1 + h x<sup>h+1</sup> − (h+1) x<sup>h</sup>（x = R/R<sub>c</sub>）。
+余弦型：f<sub>c</sub> = ½[cos(πR/R<sub>c</sub>) + 1]。</p>
+
+<div class="note">
+<b>重要：</b>バージョンは学習データファイルにもポテンシャルファイルにも記録されません。
+同じポテンシャルに対しては <code>generate.x</code>・<code>predict.x</code>・LAMMPS で必ず同じ値を使ってください。
+使用中のバージョンは <code>generate.x</code> と <code>predict.x</code> の出力冒頭に表示されます。
+<br>旧パッチ版 aenet（aenet-lammps の <code>aenet_lammps.patch</code> 適用版）の <code>generate.x</code> は
+既定で<b>バージョン 3</b> でした。旧版で作った学習データを再現するには <code>SFB_VERSION 3</code> を指定してください。
+</div>
+
+<p>C/C++ から ænet ライブラリを使う場合は、ポテンシャル読み込み（<code>aenet_load_potential</code>）の前に
+<code>aenet_set_sfb_version(int version, int* stat)</code> を呼ぶか、従来どおりグローバル変数
+<code>aenet_sfb_ver</code> に代入します（pair_aenet.cpp は後者を使っています）。</p>
+
+<h2 id="act">3. 活性化関数 swish / mish</h2>
+<p><code>train.in</code> の <code>NETWORKS</code> で、既存の <code>linear, tanh, sigmoid, mtanh, twist</code> に加えて次を指定できます。</p>
+<table>
+  <tr><th>名前（短縮形）</th><th>関数</th></tr>
+  <tr><td><code>swish</code>（<code>i</code>）</td><td>f(x) = x · sigmoid(x)</td></tr>
+  <tr><td><code>mish</code>（<code>h</code>）</td><td>f(x) = x · tanh(ln(1 + eˣ))</td></tr>
+</table>
+<pre><code>NETWORKS
+  Fe  Fe.10sw-10sw.nn  2  10:swish 10:swish</code></pre>
+<p>|x| が大きくてもオーバーフローしない式で実装しています（値は旧パッチの式と同一）。</p>
+
+<h2 id="ae">4. 原子エネルギーによる学習</h2>
+
+<h3>4.1 XSF ファイルの書式</h3>
+<p>原子エネルギーで学習する構造では、XSF ファイルの<b>力の 1 列目に原子エネルギー E<sub>i</sub>（eV）</b>を書きます。
+E<sub>i</sub> は全エネルギーと同じ基準、つまり孤立原子エネルギーを<b>含んだ</b>値です。
+2 列目は原子ごとの重み a<sub>i</sub> で、<code>ATOMIC_ENERGY_WEIGHTS</code> を指定したときだけ使われます。3 列目は使いません。
+これは旧 <code>aenet_ae_eval</code> パッチと同じ書式です。</p>
+<pre><code># total energy =      -35833.19687595 eV
+CRYSTAL
+PRIMVEC
+4.10400000 0.00000000 0.00000000
+0.00000000 4.10400000 0.00000000
+0.00000000 0.00000000 4.10400000
+PRIMCOORD
+8 1
+Fe 0.00000000 0.00000000 0.00000000 -4478.78501095 1.00000000 0.00000000
+Fe 2.05200000 2.05200000 2.05200000 -4478.78501095 1.00000000 0.00000000
+...
+#  記号  x  y  z   E_i（原子エネルギー）  a_i（原子の重み）  未使用</code></pre>
+<ul>
+  <li>ヘッダの全エネルギーは原子エネルギーの和にしてください。全エネルギーはエネルギーの規格化、<code>MAXENERGY</code>、
+      <code>SAVE_ENERGIES</code> の出力に引き続き使われます。</li>
+  <li><code>train.x</code> は、両者の差が 1 meV/atom を超える構造について警告を出します
+      （力の列に本物の力が入ったままの構造を原子エネルギー学習に指定した場合などを検出できます）。</li>
+  <li>原子エネルギーを持たない構造は、通常どおり総エネルギーで学習できます（力の列は使われません）。</li>
+</ul>
+
+<h3>4.2 損失関数</h3>
+<p>d<sub>i</sub> = E<sub>i,ref</sub> − E<sub>i,ANN</sub> とすると、原子エネルギー学習の構造 1 個の損失は</p>
+<table>
+  <tr><th><code>ATOMIC_ENERGY_NORM</code></th><th>損失</th><th>説明</th></tr>
+  <tr><td><code>mean</code>（既定）</td><td>½ Σ<sub>i</sub> a<sub>i</sub> d<sub>i</sub>² / N</td>
+      <td>原子数 N で平均。全エネルギー学習の 1 原子あたり誤差と同じスケールで、大小の構造が同程度に効く</td></tr>
+  <tr><td><code>sum</code></td><td>½ Σ<sub>i</sub> a<sub>i</sub> d<sub>i</sub>²</td>
+      <td>原子数に比例して効く。旧 <code>aenet_ae_eval</code> パッチと同じ</td></tr>
+</table>
+<p>内部では、各構造の残差 r = √(Σ a<sub>i</sub> d<sub>i</sub>²/N) とその厳密な微分を最適化法に渡しています。
+そのため <code>bfgs</code>・<code>lm</code>・<code>ekf</code>・<code>online_sd</code>・<code>adam</code> のすべてが、
+原子エネルギー学習と全エネルギー学習の混在データでそのまま使えます。</p>
+
+<h3>4.3 train.in のキーワード</h3>
+<table>
+  <tr><th>キーワード</th><th>意味（既定値）</th></tr>
+  <tr><td><code>ENERGY_TARGET total|atomic</code></td><td>全構造の既定の学習対象（<code>total</code>）</td></tr>
+  <tr><td><code>STRUCTURE_SETTINGS &lt;file&gt;</code></td><td>構造ごとの学習対象と重みを書いたファイル（第 5 章）</td></tr>
+  <tr><td><code>ATOMIC_ENERGY_NORM mean|sum</code></td><td>原子エネルギー損失の規格化（<code>mean</code>）</td></tr>
+  <tr><td><code>ATOMIC_ENERGY_WEIGHTS</code></td><td>力の 2 列目を原子ごとの重み a<sub>i</sub> として使う（指定しなければ a<sub>i</sub> = 1）</td></tr>
+</table>
+<p>旧 <code>aenet_ae_eval_wf.patch</code> と同じ学習目的にしたい場合は次の 3 行を指定します。</p>
+<pre><code>ENERGY_TARGET          atomic
+ATOMIC_ENERGY_NORM     sum
+ATOMIC_ENERGY_WEIGHTS</code></pre>
+<p class="muted">旧パッチとの違い：旧パッチは全構造が原子エネルギー学習に固定され、表示される MAE/RMSE の計算が正しくなく、
+EKF・LM 法には対応していませんでした。本実装ではこれらを修正しています。</p>
+
+<h2 id="settings">5. 構造ごとの学習対象と重み</h2>
+<p><code>train.in</code> に <code>STRUCTURE_SETTINGS settings.dat</code> と書き、設定ファイルに
+「パターン　設定」を 1 行ずつ書きます。<code>#</code> または <code>!</code> 以降はコメントです。</p>
+<pre><code># パターン                設定
+xsf_LD/*                  target=atomic  weight=5.0   # ランダム変位構造：原子エネルギー、重み 5
+xsf_Xtal/*                target=total                # 結晶構造：全エネルギー
+xsf_Xtal/00123.xsf        weight=0                    # この構造は学習から除外
+*_vacancy.xsf             2.0                         # 省略形：数値だけなら重み</code></pre>
+
+<h3>5.1 パターンの規則</h3>
+<ul>
+  <li><code>generate.in</code> の <code>FILES</code> に書いたパスと比較します（先頭の <code>./</code> は無視）。</li>
+  <li><code>/</code> を含むパターンはパス全体と、含まないパターンはファイル名だけと比較します。</li>
+  <li>ワイルドカード：<code>*</code>（<code>/</code> を含む任意の文字列）、<code>?</code>（任意の 1 文字）。</li>
+  <li>一致した行はすべてファイルの上から順に適用され、<b>後の行が優先</b>されます。
+      行で指定しなかった項目は既定値（<code>ENERGY_TARGET</code>、重み 1）のままです。</li>
+  <li>どの構造にも一致しなかった行は、<code>train.x</code> の出力に警告として表示されます。</li>
+</ul>
+
+<h3>5.2 設定の書き方</h3>
+<table>
+  <tr><th>書き方</th><th>意味</th></tr>
+  <tr><td><code>target=atomic</code>（または <code>atomic</code>, <code>a</code>）</td><td>原子エネルギーで学習</td></tr>
+  <tr><td><code>target=total</code>（または <code>total</code>, <code>t</code>）</td><td>全エネルギーで学習</td></tr>
+  <tr><td><code>weight=w</code>（または数値だけ）</td><td>損失への重み w（≥ 0）。損失は w·½r²</td></tr>
+</table>
+<p><code>weight=0</code> の構造は学習には使われませんが、MAE/RMSE の集計には含まれます。
+重みは表示される MAE/RMSE には反映されません（誤差そのものを表示します）。</p>
+
+<h2 id="output">6. 出力の見方</h2>
+<ul>
+  <li><code>train.x</code> は学習前に「Energy targets and structure weights」欄を出力し、学習用・テスト用それぞれの構造数を
+      学習対象ごとに表示し、重みの範囲も示します。</li>
+  <li>エポックごとの MAE/RMSE は、全エネルギー学習の構造では 1 原子あたりの全エネルギー誤差、
+      原子エネルギー学習の構造ではその構造の原子エネルギーの RMS 誤差（eV/atom）です。</li>
+  <li><code>SAVE_ENERGIES</code> の出力（<code>energies.train.*</code>）の <code>Ref-ANN</code> 列は常に全エネルギー誤差/原子、
+      <code>Cost-Func</code> 列は学習に使った残差（規格化単位）です。</li>
+  <li>原子ごとの予測値は <code>predict.in</code> に <code>PRINT_ATOMIC_ENERGIES</code> を書くと出力されます。</li>
+</ul>
+
+<h2 id="examples">7. 入力例</h2>
+<h3>generate.in</h3>
+<pre><code>OUTPUT  Fe.train
+
+TYPES
+1
+Fe   -3460.0  | eV
+
+SETUPS
+Fe    Fe.fingerprint.stp
+
+SFB_VERSION 3
+
+FILES
+2103
+./xsf_LD/00000.xsf
+...</code></pre>
+
+<h3>train.in（ランダム変位構造だけ原子エネルギー、重み 5）</h3>
+<pre><code>TRAININGSET Fe.train
+TESTPERCENT 10
+ITERATIONS  1000
+SAVE_ENERGIES
+
+ENERGY_TARGET       total
+STRUCTURE_SETTINGS  settings.dat
+ATOMIC_ENERGY_NORM  mean
+
+METHOD
+bfgs
+
+NETWORKS
+  Fe  Fe.10sw-10sw.nn  2  10:swish 10:swish</code></pre>
+<p>settings.dat：</p>
+<pre><code>xsf_LD/*  target=atomic  weight=5</code></pre>
+
+<h3>predict.in</h3>
+<pre><code>TYPES
+1
+Fe
+
+NETWORKS
+  Fe  Fe.10sw-10sw.nn
+
+SFB_VERSION 3
+PRINT_ATOMIC_ENERGIES
+FORCES
+
+FILES
+1
+000.xsf</code></pre>
+
+<h3>LAMMPS</h3>
+<pre><code>pair_style  aenet
+pair_coeff  * * v03 Fe 10sw-10sw.nn Fe     # v03 = SFB_VERSION 3</code></pre>
+
+<h2 id="notes">8. 注意事項</h2>
+<ul>
+  <li><b>バージョンの整合：</b>第 2 章のとおり、<code>SFB_VERSION</code> はファイルに記録されません。</li>
+  <li><b>原子エネルギーの列：</b>原子エネルギー学習に指定した構造では、力の列は力として扱われません。
+      本物の力が入ったファイルを誤って指定すると、全エネルギーとの不一致の警告が出ます。</li>
+  <li><b>パスの指定：</b>このフォークでは、入力ファイルのキーワード値（<code>TRAININGSET</code>、<code>STRUCTURE_SETTINGS</code> など）に
+      <code>../dir/file</code> のような <code>/</code> を含むパスを書けるようにしました（元の ænet では <code>/</code> の手前で切れていました）。</li>
+  <li><b>MPI：</b>構造ごとの設定は MPI 並列でも同じように働きます（シリアル実行と同じ結果になることを確認済み）。</li>
+</ul>
+
+<h2 id="validation">9. 検証結果</h2>
+<p class="muted">gfortran 13.3、OpenMPI、LAMMPS stable_2Aug2023 で実施（2026-12-11）。</p>
+<table>
+  <tr><th>項目</th><th>結果</th></tr>
+  <tr><td>既定動作の互換性</td><td>SFB_VERSION 未指定・新キーワード未指定で、学習データと学習結果が ænet 2.0.5 とビット単位で一致</td></tr>
+  <tr><td>単体テスト</td><td>全記述子バージョンの解析微分と数値微分の一致・カットオフの滑らかさ、swish/mish、設定ファイル解析、パス読み取りを追加し、すべて合格</td></tr>
+  <tr><td>LAMMPS</td><td>aenet-lammps 付属の Fe_v03（v03, swish）と Fe（v01）ポテンシャルで、格子緩和の経過が付属ログと一致。predict.x とのエネルギー・力の差は 5×10⁻⁷ 以下</td></tr>
+  <tr><td>提供テストデータ（Fe.10sw-10sw.nn で作成、結晶 2053 構造＋BCC ランダム変位 50 構造）</td>
+      <td><code>predict.x</code>（SFB_VERSION 3）で全 2103 構造の原子エネルギーを最大誤差 5.3×10⁻⁷ eV（出力桁の丸め）で再現。
+          SFB_VERSION 0 では最大 6 eV ずれ、バージョン指定が正しく効いていることを確認</td></tr>
+</table>
+
+<p>提供テストデータでの学習結果（bfgs 500 エポック、10% テスト、同一初期重み）。
+原子エネルギー誤差 E<sub>i</sub> と全エネルギー誤差 E<sub>tot</sub> の RMSE（meV/atom、テスト構造）：</p>
+<table>
+  <tr><th>学習条件</th><th>結晶 E<sub>i</sub></th><th>結晶 E<sub>tot</sub></th><th>ランダム変位 E<sub>i</sub></th><th>ランダム変位 E<sub>tot</sub></th></tr>
+  <tr><td>全エネルギーのみ（従来）</td><td>39.1</td><td>3.5</td><td>143.4</td><td>2.9</td></tr>
+  <tr><td>全構造 原子エネルギー（mean）</td><td>7.5</td><td>5.2</td><td>16.5</td><td>2.1</td></tr>
+  <tr><td>全構造 原子エネルギー（sum + 原子重み＝旧パッチ相当）</td><td>7.7</td><td>6.8</td><td>7.5</td><td>0.6</td></tr>
+  <tr><td>ランダム変位のみ原子エネルギー</td><td>49.2</td><td>4.5</td><td>16.1</td><td>0.8</td></tr>
+  <tr><td>同上 ＋ ランダム変位の重み 5</td><td>72.2</td><td>3.8</td><td>9.8</td><td>1.4</td></tr>
+</table>
+<p>全エネルギーだけの学習では全エネルギーは合うものの、原子エネルギーへの分配は決まりません（ランダム変位で 143 meV）。
+原子エネルギー学習を指定した構造群ではそれが 7〜17 meV に下がり、重みを上げた構造群ほど精度が上がります。
+<code>sum</code> 規格化では原子数の多いランダム変位構造（128 原子）が強く効くため、結晶構造（1〜8 原子）の精度が相対的に下がります。</p>
+
+<h2 id="refs">10. 参考文献</h2>
+<ol>
+  <li>N. Artrith and A. Urban, “An implementation of artificial neural-network potentials for atomistic materials simulations: Performance for TiO<sub>2</sub>”, Comput. Mater. Sci. <b>114</b>, 135–150 (2016).</li>
+  <li>N. Artrith, A. Urban, and G. Ceder, “Efficient and accurate machine-learning interpolation of atomic energies in compositions with many species”, Phys. Rev. B <b>96</b>, 014112 (2017).</li>
+  <li>J. Behler and M. Parrinello, Phys. Rev. Lett. <b>98</b>, 146401 (2007).</li>
+  <li>P. Ramachandran, B. Zoph, and Q. V. Le, “Searching for Activation Functions”, arXiv:1710.05941 (2017)（swish）.</li>
+  <li>D. Misra, “Mish: A Self Regularized Non-Monotonic Neural Activation Function”, arXiv:1908.08681 (2019).</li>
+  <li>aenet-lammps: <a href="https://github.com/HidekiMori-CIT/aenet-lammps">https://github.com/HidekiMori-CIT/aenet-lammps</a></li>
+  <li>ænet: <a href="https://github.com/atomisticnet/aenet">https://github.com/atomisticnet/aenet</a></li>
+</ol>
+
+</body>
+</html>

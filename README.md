@@ -2,6 +2,23 @@
 
 The Atomic Energy NETwork (**ænet**) package (https://github.com/atomisticnet/aenet) is a collection of tools for the construction and application of atomic interaction potentials based on artificial neural networks (ANN). The **ænet** code allows the accurate interpolation of structural energies, e.g., from electronic structure calculations, using ANNs. ANN potentials generated with **ænet** can then be used in larger scale atomistic simulations and in situations where extensive sampling is required, e.g., in molecular dynamics or Monte-Carlo simulations.
 
+# Extensions in this fork
+
+This fork adds, on top of ænet 2.0.5 (details and validation in
+[doc/aenet-lammps-extensions.md](doc/aenet-lammps-extensions.md); Japanese:
+[doc/aenet-lammps-extensions-ja.html](doc/aenet-lammps-extensions-ja.html)):
+
+* the changes of the [aenet-lammps](https://github.com/HidekiMori-CIT/aenet-lammps)
+  patch: selectable Chebyshev descriptor version (`SFB_VERSION` in
+  `generate.in`/`predict.in`, `pair_style aenet vNN` in LAMMPS), `swish`
+  and `mish` activations, and a `lammps` build target that creates
+  `libaenet.a` and `Makefile.lammps` for LAMMPS without patching;
+* training on atomic energies (`ENERGY_TARGET atomic` in `train.in`);
+* per-structure energy targets (total/atomic) and weights
+  (`STRUCTURE_SETTINGS <file>` in `train.in`).
+
+Without the new keywords the programs behave as ænet 2.0.5.
+
 # License
 
 Copyright (C) 2012-2026 The Aenet Developers. See [DEVELOPERS](DEVELOPERS).

@@ -35,7 +35,9 @@ TEST4    = $(TSTBIN)test_feedforward.x
 TEST5    = $(TSTBIN)test_symmfunc.x
 TEST6    = $(TSTBIN)test_sfsetup.x
 TEST7    = $(TSTBIN)test_sfbasis.x
-TESTS    = $(TEST1) $(TEST2) $(TEST3) $(TEST4) $(TEST5) $(TEST6) $(TEST7)
+TEST8    = $(TSTBIN)test_strucset.x
+TESTS    = $(TEST1) $(TEST2) $(TEST3) $(TEST4) $(TEST5) $(TEST6) $(TEST7) \
+           $(TEST8)
 
 #------------------------------- rules --------------------------------#
 

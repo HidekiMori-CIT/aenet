@@ -436,6 +436,10 @@ contains !-------------------------------------------------------------!
           fname = 'scaled hyperbolic tangent (mtanh)'
        case(4)
           fname = 'scaled hyperbolic tangent + linear twisting (twist)'
+       case(5)
+          fname = 'sigmoid-weighted linear units (swish)'
+       case(6)
+          fname = 'x*tanh(softplus(x)) (mish)'
        end select
        write(*,'(5x,I3," : ",I5,2x,A)') ilayer, net%nnodes(ilayer), trim(fname)
     end do
@@ -595,7 +599,7 @@ contains !-------------------------------------------------------------!
     integer,                                  intent(in)    :: ny
     double precision, dimension(net%nvalues), intent(out)   :: values
     double precision, dimension(net%nvalues), intent(out)   :: derivs
-    double precision, dimension(nx),          intent(out)   :: y
+    double precision, dimension(ny),          intent(out)   :: y
 
     integer, dimension(2) :: Wshape
     integer               :: iw1, iw2
@@ -898,6 +902,8 @@ contains !-------------------------------------------------------------!
   !    'linear', 'l'  --> linear function                              !
   !    'mtanh', 'm'   --> modified (scaled) tanh                       !
   !    'twist', 'w'   --> modified (scaled) tanh plus twisting term    !
+  !    'swish', 'i'   --> sigmoid-weighted linear unit x*sigmoid(x)    !
+  !    'mish', 'h'    --> x*tanh(softplus(x))                          !
   !                                                                    !
   !--------------------------------------------------------------------!
 
@@ -931,6 +937,10 @@ contains !-------------------------------------------------------------!
        net%f_a(ilayer) = 3
     case('twist','w')
        net%f_a(ilayer) = 4
+    case('swish','i')
+       net%f_a(ilayer) = 5
+    case('mish','h')
+       net%f_a(ilayer) = 6
     case default
        write(0,*) "Error: invalid function type in `change_activation': ", &
                   trim(ftype)
@@ -949,6 +959,8 @@ contains !-------------------------------------------------------------!
   !   2 : sigmoid,            y in [ 0:1]                              !
   !   3 : modified tanh,      y in [-1.7159:1.7159]  f(+/-1) = +/-1    !
   !   4 : tanh & linear twisting term                                  !
+  !   5 : swish (SiLU)  f(x) = x/(1 + exp(-x))                         !
+  !   6 : mish          f(x) = x*tanh(ln(1 + exp(x)))                  !
   ! [3 & 4 Montavon, Orr, Müller Neural Networks: Tricks of the Trade] !
   !                                                                    !
   !--------------------------------------------------------------------!
@@ -970,6 +982,7 @@ contains !-------------------------------------------------------------!
     double precision, parameter :: a = 1.7159d0
     double precision, parameter :: b = 0.666666666666667d0
     double precision, parameter :: c = 0.1d0
+    double precision :: sig, sp, tsp
 
     select case(t)
     case(0)
@@ -989,12 +1002,47 @@ contains !-------------------------------------------------------------!
        tanhbx = tanh(b*x)
        y  = a*tanhbx + c*x
        dy = a*(1.0d0 - tanhbx*tanhbx)*b + c
+    case(5)
+       ! swish / SiLU: f(x) = x*sigmoid(x)
+       sig = ff_stable_sigmoid(x)
+       y  = x*sig
+       dy = sig + y*(1.0d0 - sig)
+    case(6)
+       ! mish: f(x) = x*tanh(softplus(x))
+       ! f'(x) = tanh(sp) + x*sigmoid(x)*(1 - tanh(sp)**2)
+       sig = ff_stable_sigmoid(x)
+       sp  = max(x, 0.0d0) + log(1.0d0 + exp(-abs(x)))
+       tsp = tanh(sp)
+       y  = x*tsp
+       dy = tsp + x*sig*(1.0d0 - tsp*tsp)
     case default
        y  = 0.0d0
        dy = 0.0d0
     end select
 
   end subroutine ff_activate
+
+  !--------------------------------------------------------------------!
+  !        sigmoid function that does not overflow for large |x|        !
+  !--------------------------------------------------------------------!
+
+  elemental function ff_stable_sigmoid(x) result(y)
+
+    implicit none
+
+    double precision, intent(in) :: x
+    double precision             :: y
+
+    double precision :: ex
+
+    if (x >= 0.0d0) then
+       y = 1.0d0/(1.0d0 + exp(-x))
+    else
+       ex = exp(x)
+       y = ex/(1.0d0 + ex)
+    end if
+
+  end function ff_stable_sigmoid
 
   !--------------------------------------------------------------------!
   !                                                                    !
