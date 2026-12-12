@@ -70,7 +70,8 @@ first force component of each atom in the XSF file holds the atomic
 energy E_i in eV, *including* the free-atom energy of its species
 (the same reference as the total energy in the file header).  The second
 force component can hold a per-atom weight a_i (used only with
-`ATOMIC_ENERGY_WEIGHTS`), the third is ignored:
+`ATOMIC_ENERGY_WEIGHTS`), the third an energy factor b_i (used only with
+`ATOMIC_ENERGY_FACTORS`, see below):
 
     # total energy = -79.2160 eV
     ...
@@ -101,7 +102,28 @@ atomic-energy errors (eV/atom).
 | `ENERGY_TARGET total|atomic` | default target of all structures (default: `total`)             |
 | `STRUCTURE_SETTINGS <file>`  | per-structure targets and weights (see below)                   |
 | `ATOMIC_ENERGY_NORM mean|sum`| normalization of the atomic-energy loss (default: `mean`)       |
-| `ATOMIC_ENERGY_WEIGHTS`      | use the 2nd force component as per-atom weight                  |
+| `ATOMIC_ENERGY_WEIGHTS`      | use the 2nd force component as per-atom weight a_i              |
+| `ATOMIC_ENERGY_FACTORS`      | use the 3rd force component as energy factor b_i (E_i = b_i E_i,ANN) |
+
+**Energy factors.**  With `ATOMIC_ENERGY_FACTORS` the model energy of
+atom i is E_i = b_i·E_i,ANN, where the energies are cohesive energies:
+the free-atom energy E_atom from `generate.in` is not scaled (the usual
+setting is E_atom = 0), i.e., E_i − E_atom = b_i·(E_i,ANN − E_atom).
+The residual becomes d_i = E_i,ref − E_i and its derivative
+−b_i·∂E_i,ANN/∂w.  In normalized units E_i = b_i·E_i,ANN + c_i with
+c_i = scale·(b_i − 1)·shift.  The
+factors apply to atomic-energy structures in training only; `predict.x`
+and LAMMPS always use b_i = 1.
+
+**Skipped network evaluations.**  During training the network is not
+evaluated for atoms with a_i = 0 (they do not contribute) or b_i = 0
+(their model energy is 0 and independent of the weights).  The loss and
+gradient are unchanged, so the training result is identical; only the
+final `SAVE_ENERGIES` evaluation still evaluates all atoms.  `train.x`
+reports how many atoms are skipped.  Because generate.x stores forces
+after a round trip through lattice coordinates, zeros in the 2nd/3rd
+column of non-orthogonal cells come back as ~1e-13; values with
+|a_i|, |b_i| ≤ 1e-8 are therefore treated as exactly 0.
 
 ## 4. Per-structure targets and weights
 
@@ -157,6 +179,15 @@ target, weight range) before training.
   displaced cells: 143 meV after total-energy training, 16.5 meV with
   `ENERGY_TARGET atomic`, 9.8 meV when only these cells use the atomic
   target with weight 5.
+
+* Per-atom weights a_i = 0 / factors b_i = 0 (30% and 24% of the atoms
+  in two test sets): the networks after 100 BFGS epochs are bit-identical
+  with and without skipping; training time 21.1 s → 15.5 s (30% skipped).
+* Energy factors: with references E_i,ref = b_i·E_i,ANN of a trained
+  network (cohesive part scaled; E_atom = −3460 eV; random b_i in
+  [0.5, 1.5], 5% b_i = 0, 20% a_i = 0), restarting from that network
+  gives an RMSE of 2.4×10⁻⁷ eV (rounding of the references) with
+  `ATOMIC_ENERGY_FACTORS` and 305 eV without it.
 
 A Japanese version of this manual is in
 [aenet-lammps-extensions-ja.html](aenet-lammps-extensions-ja.html).

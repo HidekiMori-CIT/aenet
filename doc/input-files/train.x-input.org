@@ -11,10 +11,20 @@
        (default; average over the atoms of the structure, comparable to
        the per-atom total-energy error) or =sum= (sum over atoms, as in
        the original aenet-lammps =aenet_ae_eval= patch).
+  - =atomic_energy_factors= (optional) :: For structures with
+       atomic-energy target, use the /third/ force component of each
+       atom in the XSF file as energy factor /b_i/: the model energy of
+       atom /i/ is /b_i/ times the ANN atomic energy, evaluated as
+       cohesive energy, i.e., the free-atom energy of =generate.in= is
+       not scaled (it is usually set to 0): E_i - E_atom =
+       b_i*(E_i,ANN - E_atom) (default: all /b_i/ = 1).  For atoms with
+       /b_i/ = 0 the network is not evaluated during training.
   - =atomic_energy_weights= (optional) :: For structures with
        atomic-energy target, use the /second/ force component of each
        atom in the XSF file as per-atom weight /a_i/ (default: all
-       per-atom weights are 1).
+       per-atom weights are 1).  For atoms with /a_i/ = 0 the network
+       is not evaluated during training (faster training).  Values of
+       /a_i/ and /b_i/ with magnitude below 1e-8 are treated as 0.
   - =debug= (optional) :: Activate debugging mode; additional output files
        will be created.
   - =energy_target= (optional) :: Default energy target of all
@@ -155,7 +165,8 @@ SAVE_ENERGIES
 # ENERGY_TARGET          total          ! or atomic
 # STRUCTURE_SETTINGS     settings.dat
 # ATOMIC_ENERGY_NORM     mean           ! or sum
-# ATOMIC_ENERGY_WEIGHTS                 ! per-atom weights from Fy
+# ATOMIC_ENERGY_WEIGHTS                 ! per-atom weights a_i from Fy
+# ATOMIC_ENERGY_FACTORS                 ! E_i = b_i*E_i,ANN, b_i from Fz
 
 METHOD
 <method name>  <parameters>

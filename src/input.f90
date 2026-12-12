@@ -114,6 +114,9 @@ module input
      ! trn_ae_atomweights  if .true., the 2nd force component of each  !
      !                  atom is used as per-atom weight in the atomic- !
      !                  energy loss                                    !
+     ! trn_ae_factors   if .true., the 3rd force component of each     !
+     !                  atom is a factor b_i of its model (cohesive)   !
+     !                  energy, E_i = b_i*E_i,ANN (atomic target only) !
      !                                                                 !
      !----------------------- descriptor version ----------------------!
      ! sfb_version      Chebyshev descriptor version (see sfbasis.f90) !
@@ -191,6 +194,7 @@ module input
      character(len=PATHLEN)                              :: trn_strucfile
      character(len=10)                                   :: trn_ae_norm
      logical                                             :: trn_ae_atomweights
+     logical                                             :: trn_ae_factors
 
      integer                                             :: sfb_version
 
@@ -272,6 +276,7 @@ contains
     inp%trn_strucfile    = ''
     inp%trn_ae_norm      = 'mean'
     inp%trn_ae_atomweights = .false.
+    inp%trn_ae_factors     = .false.
 
     inp%sfb_version  = SFB_VERSION_DEFAULT
 
@@ -384,6 +389,7 @@ contains
     call inp_read_value(u, 'structure_settings', inp%trn_strucfile)
     call inp_read_value(u, 'atomic_energy_norm', inp%trn_ae_norm)
     call inp_read_value(u, 'atomic_energy_weights', inp%trn_ae_atomweights)
+    call inp_read_value(u, 'atomic_energy_factors', inp%trn_ae_factors)
     call inp_read_verbosity(inp, u)
 
     close(u)

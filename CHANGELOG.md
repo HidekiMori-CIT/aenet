@@ -13,12 +13,18 @@
 * train.x: atomic-energy target (`ENERGY_TARGET`, `ATOMIC_ENERGY_NORM`,
   `ATOMIC_ENERGY_WEIGHTS`) and per-structure targets and weights
   (`STRUCTURE_SETTINGS`).
+* train.x: `ATOMIC_ENERGY_FACTORS` (cohesive atomic energy
+  E_i = b_i*E_i,ANN with b_i from the 3rd force component); network evaluations are skipped for atoms with
+  a_i = 0 or b_i = 0.
 
 ### Fixed
 
 * Wrong declared size of the output array in `ff_eval` (from aenet-lammps).
 * Missing module dependencies for position-independent objects in the
   legacy Makefiles (`make lib` from a clean tree).
+* Per-atom weights that are 0 in the XSF file were read as ~-1e-13 for
+  non-orthogonal cells (lattice-coordinate round trip in generate.x) and
+  rejected as negative; |a_i|, |b_i| <= 1e-8 are now treated as 0.
 * String keyword values containing `/` (e.g., `../data/file`) were
   truncated by list-directed input in `io_readnext`.
 

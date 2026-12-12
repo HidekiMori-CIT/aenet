@@ -700,6 +700,7 @@ contains !=============================================================!
     call pp_send(inp%trn_strucfile, dest)
     call pp_send(inp%trn_ae_norm, dest)
     call pp_send(inp%trn_ae_atomweights, dest)
+    call pp_send(inp%trn_ae_factors, dest)
     call pp_send(inp%sfb_version, dest)
     isalloc = allocated(inp%trn_param)
     call pp_send(isalloc, dest)
@@ -806,6 +807,7 @@ contains !=============================================================!
     call pp_recv(inp%trn_strucfile)
     call pp_recv(inp%trn_ae_norm)
     call pp_recv(inp%trn_ae_atomweights)
+    call pp_recv(inp%trn_ae_factors)
     call pp_recv(inp%sfb_version)
     call pp_recv(isalloc)
     if (isalloc) then

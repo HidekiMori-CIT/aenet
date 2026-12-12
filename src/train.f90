@@ -210,6 +210,8 @@ program train
   !+tstTarget(i), tstWeight(i)  same for the process-local test set    !
   !*ae_mean         .true.: atomic-energy loss averaged over atoms     !
   !*ae_atomweights  .true.: per-atom weights from 2nd force component  !
+  !*ae_factors      .true.: per-atom energy factors from 3rd force     !
+  !                 component (E_i = b_i*E_i,ANN)                      !
   !--------------------------------------------------------------------!
 
   character(len=100)                               :: inFile
@@ -264,6 +266,7 @@ program train
   double precision,  dimension(:),     allocatable :: trnWeight, tstWeight
   logical                                          :: ae_mean
   logical                                          :: ae_atomweights
+  logical                                          :: ae_factors
   double precision                                 :: sqrt_w
 
   ! timing registers
@@ -361,6 +364,7 @@ program train
   call pp_bcast(strucWeight, ts%nStrucs)
   ae_mean        = (trim(inp%trn_ae_norm) /= 'sum')
   ae_atomweights = inp%trn_ae_atomweights
+  ae_factors     = inp%trn_ae_factors
 
   call pp_bcast(nAtomsTrain)
   call pp_bcast(nTrain)
@@ -912,6 +916,21 @@ contains !=============================================================!
     !   so that dE*dE/2 is the atomic-energy loss of the structure and !
     !   dE*Dw its exact gradient.  Every optimizer can therefore use   !
     !   dE/Dw in the same way as for the total-energy target.          !
+    !                                                                  !
+    !   Energy factors (ae_factors): the third force component holds a !
+    !   factor b_i, and the model energy of atom i is b_i times the    !
+    !   ANN atomic energy as cohesive energy, i.e., the free-atom      !
+    !   energy E_atom is not scaled (E_atom = 0 is the usual setting): !
+    !                                                                  !
+    !     E_i - E_atom = b_i*(E_i,ANN/scale + shift)   [eV]            !
+    !                                                                  !
+    !   In normalized units: E_i = b_i*E_i,ANN + c_i with              !
+    !   c_i = scale*(b_i - 1)*shift; dE_i/dw = b_i*Dw_i.               !
+    !                                                                  !
+    !   Skipped network evaluations: for an atom with a_i = 0 (no      !
+    !   contribution) or b_i = 0 (constant model energy) the network   !
+    !   is not evaluated, unless energies are saved (save_energies),   !
+    !   where all atoms are evaluated so that E_nn is complete.        !
     !------------------------------------------------------------------!
 
     type(TrnSet),                                 intent(inout) :: ts
@@ -940,7 +959,9 @@ contains !=============================================================!
     ! is_atomic      .true. for the atomic-energy target               !
     ! E_ref, d_i     reference atomic energy and its error             !
     ! a_i            per-atom weight                                   !
+    ! b_i            per-atom energy factor                            !
     ! SSE_at         sum_i a_i d_i^2                                   !
+    ! skip_net       .true. if the network evaluation can be skipped   !
     !------------------------------------------------------------------!
 
     integer                                :: iatom, nAtoms
@@ -956,8 +977,9 @@ contains !=============================================================!
     double precision, dimension(nw_max)    :: Dw_i
     integer,          dimension(ts%nTypes) :: natoms_type
     logical                                :: is_atomic
-    double precision                       :: E_ref, d_i, a_i, SSE_at
+    double precision                       :: E_ref, d_i, a_i, b_i, SSE_at
     double precision                       :: dE_tot, norm
+    logical                                :: skip_net
 
     is_atomic = .false.
     if (present(target)) is_atomic = (target == TARGET_ATOMIC)
@@ -972,7 +994,21 @@ contains !=============================================================!
        call ts_read_atom_info(ts, itype, cooCart, forCart)
        call ts_read_sf_info(ts, nsf)
        call ts_read_sf_values(ts, nsf, sfval(1:nsf))
-       if (present(Dw)) then
+       skip_net = .false.
+       if (is_atomic) then
+          a_i = 1.0d0
+          b_i = 1.0d0
+          if (ae_atomweights) a_i = ae_column_value(forCart(2), ts%scale)
+          if (ae_factors)     b_i = ae_column_value(forCart(3), ts%scale)
+          if (.not. present(save_energies)) &
+               skip_net = ((a_i == 0.0d0) .or. (b_i == 0.0d0))
+          ! a_i = 0: atom does not contribute to the loss at all
+          if (skip_net .and. (a_i == 0.0d0)) cycle
+       end if
+       if (skip_net) then
+          ! b_i = 0: the model energy does not depend on the network
+          E_i = 0.0d0
+       else if (present(Dw)) then
           nw = ff_get_nweights(net(itype))
           call eval_net(net(itype), nsf, nw, sfval(1:nsf), &
                         E_i, F_i(1:nsf), Dw_i(1:nw))
@@ -982,16 +1018,15 @@ contains !=============================================================!
        if (is_atomic) then
           ! normalized reference: scale*(E_i,ref - E_atom - shift)
           E_ref = forCart(1) - ts%scale*(ts%E_atom(itype) + ts%shift)
-          d_i = E_ref - E_i
-          if (ae_atomweights) then
-             a_i = forCart(2)/ts%scale
-          else
-             a_i = 1.0d0
+          if (ae_factors) then
+             ! normalized model energy b_i*E_i,ANN + c_i (see above)
+             E_i = b_i*E_i + ts%scale*(b_i - 1.0d0)*ts%shift
           end if
+          d_i = E_ref - E_i
           SSE_at = SSE_at + a_i*d_i*d_i
           ! accumulate d(0.5*sum a_i d_i^2)/dw; normalized below
-          if (present(Dw)) Dw(1:nw, itype) = Dw(1:nw, itype) &
-                                           - a_i*d_i*Dw_i(1:nw)
+          if (present(Dw) .and. (.not. skip_net)) &
+               Dw(1:nw, itype) = Dw(1:nw, itype) - a_i*b_i*d_i*Dw_i(1:nw)
        else
           if (present(Dw)) Dw(1:nw, itype) = Dw(1:nw, itype) &
                                            - Dw_i(1:nw)/dble(nAtoms)
@@ -1316,6 +1351,7 @@ contains !=============================================================!
     integer                                     :: default_target
     integer, dimension(0:1,2)                   :: ncount
     integer                                     :: nmismatch, nnegative
+    integer                                     :: nat_atomic, nat_skip
     integer                                     :: nweighted
     double precision                            :: wmin, wmax
     double precision, parameter                 :: TOL_MISMATCH = 1.0d-3
@@ -1339,6 +1375,8 @@ contains !=============================================================!
     ncount(:,:) = 0
     nmismatch = 0
     nnegative = 0
+    nat_atomic = 0
+    nat_skip = 0
     nweighted = 0
     wmin = huge(1.0d0)
     wmax = -huge(1.0d0)
@@ -1369,8 +1407,16 @@ contains !=============================================================!
              call ts_read_sf_info(ts, nsf)
              call ts_read_sf_values(ts, nsf, sfval(1:nsf))
              E_sum = E_sum + forCart(1) - ts%scale*(ts%E_atom(itype) + ts%shift)
-             if (inp%trn_ae_atomweights .and. (forCart(2) < 0.0d0)) &
+             if (inp%trn_ae_atomweights .and. &
+                 (ae_column_value(forCart(2), ts%scale) < 0.0d0)) &
                   nnegative = nnegative + 1
+             ! atoms whose network evaluation is skipped in training
+             nat_atomic = nat_atomic + 1
+             if ((inp%trn_ae_atomweights .and. &
+                  (ae_column_value(forCart(2), ts%scale) == 0.0d0)) .or. &
+                 (inp%trn_ae_factors .and. &
+                  (ae_column_value(forCart(3), ts%scale) == 0.0d0))) &
+                  nat_skip = nat_skip + 1
           end do
           diff = abs(E_sum - E_coh)/ts%scale/dble(nAtoms)
           if (diff > TOL_MISMATCH) then
@@ -1436,6 +1482,14 @@ contains !=============================================================!
        else
           write(*,*) 'Per-atom weights        : none (all 1)'
        end if
+       if (inp%trn_ae_factors) then
+          write(*,*) 'Atomic energy factors   : 3rd force component'
+          write(*,*) '                          (E_i,coh = b_i*E_i,coh,ANN)'
+       else
+          write(*,*) 'Atomic energy factors   : none (all 1)'
+       end if
+       write(*,'(1x,"Atoms with a_i = 0 or b_i = 0 (network skipped): ",' // &
+            'I0," of ",I0)') nat_skip, nat_atomic
        write(*,*) 'Errors of atomic-energy structures are RMS atomic-energy errors.'
        write(*,*)
     end if
@@ -1447,6 +1501,29 @@ contains !=============================================================!
     if (ss%init) call del_StrucSettings(ss)
 
   end subroutine setup_structure_settings
+
+  !--------------------------------------------------------------------!
+  ! per-atom weight a_i or energy factor b_i from a force component    !
+  !                                                                    !
+  ! generate.x stores forces after a round trip through lattice        !
+  ! coordinates, which, for non-orthogonal cells, mixes ~1e-16 of the  !
+  ! (large) atomic energy in the 1st component into the other two.     !
+  ! Values with |x| <= AE_ZERO_TOL are therefore treated as exactly 0. !
+  !--------------------------------------------------------------------!
+
+  elemental function ae_column_value(f, scale) result(x)
+
+    implicit none
+
+    double precision, intent(in) :: f, scale
+    double precision             :: x
+
+    double precision, parameter :: AE_ZERO_TOL = 1.0d-8
+
+    x = f/scale
+    if (abs(x) <= AE_ZERO_TOL) x = 0.0d0
+
+  end function ae_column_value
 
   !--------------------------------------------------------------------!
   !   process-local targets/weights, same order as distribute_trnfile  !
