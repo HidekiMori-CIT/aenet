@@ -125,6 +125,31 @@ after a round trip through lattice coordinates, zeros in the 2nd/3rd
 column of non-orthogonal cells come back as ~1e-13; values with
 |a_i|, |b_i| ≤ 1e-8 are therefore treated as exactly 0.
 
+## 3a. Per-atom weights for total-energy structures (`TARGET_ONLY`)
+
+With the keyword `TARGET_ONLY` in `train.in`, the 2nd force component of
+each atom of a **total-energy** structure is read as weight a_i, and the
+model energy of the structure is the weighted sum of atomic energies
+
+    E_model = Σ_i a_i E_i        (E_i including the free-atom energy)
+    residual = (E_tot − Σ_i a_i E_i) / Σ_i a_i
+
+so the total energy in the XSF header must be the energy of the weighted
+atoms (e.g., a_i = 1 for the atoms of a region and 0 for buffer atoms).
+The error is normalized by Σ_i a_i instead of the number of atoms; the
+printed MAE/RMSE and the `Ref-ANN` column of `SAVE_ENERGIES` are per
+Σ_i a_i.  Atoms with a_i = 0 are not evaluated (faster training);
+structures with Σ_i a_i = 0 are ignored (and reported).
+
+Because weighted total energies would distort the energy range used to
+normalize the training set, `train.x` normalizes with the effective
+per-atom energies (E_tot − Σ_i a_i E_atom,i)/Σ_i a_i in this mode (also for
+the `MAXENERGY` filter).  An existing `*.scaled` file is reused as usual;
+delete it after switching `TARGET_ONLY` on or off.
+
+`TARGET_ONLY` does not affect atomic-energy structures, whose a_i are
+controlled by `ATOMIC_ENERGY_WEIGHTS`.
+
 ## 4. Per-structure targets and weights
 
 `STRUCTURE_SETTINGS <file>` selects, for each structure, the energy
@@ -188,6 +213,15 @@ target, weight range) before training.
   [0.5, 1.5], 5% b_i = 0, 20% a_i = 0), restarting from that network
   gives an RMSE of 2.4×10⁻⁷ eV (rounding of the references) with
   `ATOMIC_ENERGY_FACTORS` and 305 eV without it.
+
+* `TARGET_ONLY` (weighted totals Σ a_i E_i from the uploaded atomic
+  energies, 31% a_i = 0): the residuals reported by `train.x` agree with an
+  independent evaluation from `predict.x` atomic energies to 5×10⁻⁷ eV/atom;
+  skipping a_i = 0 atoms gives bit-identical networks (24.3 s → 17.7 s);
+  the effective-energy normalization keeps the scaling factor of the
+  unweighted data (0.9645; plain normalization of the weighted totals:
+  0.00033); with all a_i = 1 the errors agree with training without
+  `TARGET_ONLY`; serial and 2-rank MPI runs agree.
 
 A Japanese version of this manual is in
 [aenet-lammps-extensions-ja.html](aenet-lammps-extensions-ja.html).

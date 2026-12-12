@@ -192,7 +192,7 @@ contains
   !--------------------------------------------------------------------!
 
   recursive function open_TrnSet(file, maxenergy, readfooter, raw, &
-                                 verbose) result(ts)
+                                 verbose, e_eff) result(ts)
 
     implicit none
 
@@ -213,6 +213,8 @@ contains
     logical,          optional, intent(in) :: readfooter
     logical,          optional, intent(in) :: raw
     logical,          optional, intent(in) :: verbose
+    double precision, dimension(:), &
+                      optional, intent(in) :: e_eff
     type(TrnSet)                           :: ts
 
     logical :: do_footer, do_raw, be_verbose
@@ -237,9 +239,9 @@ contains
           if (be_verbose) &
                write(*, '(A)', advance='no') ' Data standardization... '
           if (present(maxenergy)) then
-             call ts_normalize(ts, maxenergy)
+             call ts_normalize(ts, maxenergy, e_eff)
           else
-             call ts_normalize(ts, huge(1.0d0))
+             call ts_normalize(ts, huge(1.0d0), e_eff)
           end if
           if (be_verbose) write(*, '(A)') 'done.'
        end if
@@ -1167,12 +1169,22 @@ contains
   !                       data set normalization                       !
   !--------------------------------------------------------------------!
 
-  subroutine ts_normalize(ts, maxenergy)
+  subroutine ts_normalize(ts, maxenergy, e_eff)
+
+    !------------------------------------------------------------------!
+    ! e_eff(i)  (optional) effective cohesive energy per atom of the   !
+    !           i-th structure (eV/atom), used instead of E_coh/nAtoms !
+    !           for the normalization statistics and the maxenergy     !
+    !           filter (e.g., weighted total energies of train.x       !
+    !           TARGET_ONLY).  The stored energies are always          !
+    !           scale*(E_coh - nAtoms*shift).                          !
+    !------------------------------------------------------------------!
 
     implicit none
 
     type(TrnSet),     intent(inout) :: ts
     double precision, intent(in)    :: maxenergy
+    double precision, dimension(:), optional, intent(in) :: e_eff
 
     type(TrnSet)                                :: ts2
     character(len=1024)                         :: file2
@@ -1187,9 +1199,18 @@ contains
     integer                        :: nsf, nsf_max
     double precision               :: energy
     double precision, dimension(3) :: cooCart, forCart
+    integer                        :: istruc
+    logical                        :: keep
 
     call ts_assert_init(ts)
     call ts_assert_readmode(ts)
+
+    if (present(e_eff)) then
+       if (size(e_eff) /= ts%nStrucs) then
+          write(0,*) "Error: ts_normalize: wrong size of e_eff."
+          stop 1
+       end if
+    end if
 
     ! file name for normalized training set
     file2 = trim(ts%file) // ".scaled"
@@ -1207,6 +1228,15 @@ contains
 
     call ts_read_footer(ts, stp=stp)
     call rewind_TrnSet(ts)
+
+    if (present(e_eff)) then
+       ts%E_min = minval(e_eff)
+       ts%E_max = maxval(e_eff)
+       ts%E_av  = sum(e_eff)/dble(ts%nStrucs)
+       write(*,*) 'Effective per-atom energies are used for the normalization'
+       write(*,*) '(weighted total energies, see train.x keyword TARGET_ONLY).'
+       write(*,*)
+    end if
 
     !$ ! initialize the setup module to allocate needed memory
     !$ ! however, we set nnb_max=1, as more is not necessary
@@ -1229,8 +1259,13 @@ contains
        nStrucs2 = 0
        do while(ts%iStruc < ts%nStrucs)
           call ts_read_structure_info(ts, filename, nAtoms, nTypes, energy)
-          energy = scale*(energy - dble(nAtoms)*shift)
-          if (energy/dble(nAtoms) <= 1.001d0) nStrucs2 = nStrucs2 + 1
+          if (present(e_eff)) then
+             keep = (scale*(e_eff(ts%iStruc) - shift) <= 1.001d0)
+          else
+             energy = scale*(energy - dble(nAtoms)*shift)
+             keep = (energy/dble(nAtoms) <= 1.001d0)
+          end if
+          if (keep) nStrucs2 = nStrucs2 + 1
           call ts_skip_atoms(ts, nAtoms)
        end do
        call rewind_TrnSet(ts)
@@ -1249,8 +1284,14 @@ contains
 
     do while(ts%iStruc < ts%nStrucs)
        call ts_read_structure_info(ts, filename, nAtoms, nTypes, energy)
+       istruc = ts%iStruc
        energy = scale*(energy - dble(nAtoms)*shift)
-       if (energy/dble(nAtoms) <= 1.001d0) then
+       if (present(e_eff)) then
+          keep = (scale*(e_eff(istruc) - shift) <= 1.001d0)
+       else
+          keep = (energy/dble(nAtoms) <= 1.001d0)
+       end if
+       if (keep) then
           call ts_write_structure_info(ts2, filename, nAtoms, nTypes, energy)
           do iatom = 1, nAtoms
              call ts_read_atom_info(ts, itype, cooCart, forCart)

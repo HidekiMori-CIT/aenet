@@ -53,6 +53,7 @@
   <li><a href="#sfb">記述子バージョンの選択（SFB_VERSION）</a></li>
   <li><a href="#act">活性化関数 swish / mish</a></li>
   <li><a href="#ae">原子エネルギーによる学習</a></li>
+  <li><a href="#tw">全エネルギー学習での原子の重み（TARGET_ONLY）</a></li>
   <li><a href="#settings">構造ごとの学習対象と重み</a></li>
   <li><a href="#output">出力の見方</a></li>
   <li><a href="#examples">入力例</a></li>
@@ -184,6 +185,7 @@ Fe 2.05200000 2.05200000 2.05200000 -4478.78501095 1.00000000 0.00000000
   <tr><td><code>STRUCTURE_SETTINGS &lt;file&gt;</code></td><td>構造ごとの学習対象と重みを書いたファイル（第 5 章）</td></tr>
   <tr><td><code>ATOMIC_ENERGY_NORM mean|sum</code></td><td>原子エネルギー損失の規格化（<code>mean</code>）</td></tr>
   <tr><td><code>ATOMIC_ENERGY_WEIGHTS</code></td><td>力の 2 列目を原子ごとの重み a<sub>i</sub> として使う（指定しなければ a<sub>i</sub> = 1）</td></tr>
+  <tr><td><code>TARGET_ONLY</code></td><td>全エネルギー学習の構造でも力の 2 列目を原子の重み a<sub>i</sub> とし、E = Σ a<sub>i</sub>E<sub>i</sub> で学習（4b 節）</td></tr>
   <tr><td><code>ATOMIC_ENERGY_FACTORS</code></td><td>力の 3 列目を原子エネルギー係数 b<sub>i</sub> として使い、凝集エネルギーを E<sub>i</sub> = b<sub>i</sub>·E<sub>i,ANN</sub> とする（指定しなければ b<sub>i</sub> = 1）</td></tr>
 </table>
 <p>旧 <code>aenet_ae_eval_wf.patch</code> と同じ学習目的にしたい場合は次の 3 行を指定します。</p>
@@ -213,6 +215,24 @@ EKF・LM 法には対応していませんでした。本実装ではこれら�
 <code>generate.x</code> は力を格子座標に変換してから戻して保存するため、非直交セルでは 2・3 列目の 0 が 10⁻¹³ 程度の値になります。
 そのため |a<sub>i</sub>|、|b<sub>i</sub>| ≤ 10⁻⁸ は 0 とみなします
 （前版ではこの丸め誤差で 0 の重みが負と判定され、エラーで止まることがありました）。
+</div>
+
+<h2 id="tw">4b. 全エネルギー学習での原子の重み（TARGET_ONLY）</h2>
+<p><code>train.in</code> に <code>TARGET_ONLY</code> と書くと、<b>全エネルギーで学習する構造</b>でも、力の 2 列目を原子の重み a<sub>i</sub> として読みます。
+構造のモデルエネルギーは原子エネルギーの重み付き和です。</p>
+<p style="text-align:center">E<sub>model</sub> = Σ<sub>i</sub> a<sub>i</sub> E<sub>i</sub>,　　残差 = (E<sub>tot</sub> − Σ<sub>i</sub> a<sub>i</sub> E<sub>i</sub>) / Σ<sub>i</sub> a<sub>i</sub></p>
+<ul>
+  <li>E<sub>i</sub> は孤立原子エネルギーを含む原子エネルギーです。XSF ヘッダの全エネルギーには、重み付きの原子の分のエネルギーを書きます
+      （例：ある領域の原子は a<sub>i</sub> = 1、バッファ原子は a<sub>i</sub> = 0）。</li>
+  <li>誤差は原子数 N ではなく Σ<sub>i</sub> a<sub>i</sub> で規格化します。表示される MAE/RMSE と <code>SAVE_ENERGIES</code> の <code>Ref-ANN</code> 列も Σ<sub>i</sub> a<sub>i</sub> あたりの値です。</li>
+  <li>a<sub>i</sub> = 0 の原子はネットワークを計算しません（高速化）。Σ<sub>i</sub> a<sub>i</sub> = 0 の構造は学習から除外し、数を出力に表示します。</li>
+  <li>原子エネルギー学習の構造には影響しません（そちらは <code>ATOMIC_ENERGY_WEIGHTS</code> で指定）。</li>
+</ul>
+<div class="note">
+<b>エネルギーの規格化：</b>重み付きの全エネルギーをそのまま原子数で割ると、学習データの規格化に使うエネルギー範囲が大きく歪みます
+（提供データを加工した例では、スケール係数が 0.9645 から 0.00033 に変わります）。そこで <code>TARGET_ONLY</code> のときは、
+実効的な 1 原子あたりのエネルギー (E<sub>tot</sub> − Σ<sub>i</sub> a<sub>i</sub> E<sub>atom,i</sub>)/Σ<sub>i</sub> a<sub>i</sub> で規格化します（<code>MAXENERGY</code> の判定も同様）。
+既存の <code>*.scaled</code> ファイルがあると従来どおりそれが使われるので、<code>TARGET_ONLY</code> を切り替えたときは削除してください。
 </div>
 
 <h2 id="settings">5. 構造ごとの学習対象と重み</h2>
@@ -351,6 +371,11 @@ pair_coeff  * * v03 Fe 10sw-10sw.nn Fe     # v03 = SFB_VERSION 3</code></pre>
   <tr><td>係数 b<sub>i</sub> の定義の確認</td><td>学習済みネットワークの予測値の凝集エネルギー部分に b<sub>i</sub>（0.5〜1.5 の乱数、E<sub>atom</sub> = −3460 eV）を掛けた値を参照にすると、
       そのネットワークから再開した 0 エポック目の RMSE が <code>ATOMIC_ENERGY_FACTORS</code> ありで 2.4×10⁻⁷ eV（参照値の丸め誤差）、なしで 305 eV</td></tr>
   <tr><td>MPI（2 プロセス）</td><td>重み・係数ありでシリアル実行と誤差の推移が一致</td></tr>
+  <tr><td><code>TARGET_ONLY</code> の残差</td><td>提供データの原子エネルギーから重み付き和（31% の原子が a<sub>i</sub> = 0）を作って学習。
+      <code>train.x</code> の残差と、<code>predict.x</code> の原子エネルギーから独立に計算した値の差は最大 5×10⁻⁷ eV/atom</td></tr>
+  <tr><td><code>TARGET_ONLY</code> の計算省略</td><td>a<sub>i</sub> = 0 を省略しても 100 エポック後のネットワークがビット単位で一致。学習時間 24.3 s → 17.7 s</td></tr>
+  <tr><td><code>TARGET_ONLY</code> の規格化</td><td>実効エネルギーによる規格化でスケール係数は元データと同じ 0.9645（従来の規格化では 0.00033）。
+      全原子 a<sub>i</sub> = 1 では <code>TARGET_ONLY</code> なしの学習と誤差が一致。MPI 2 プロセスでもシリアルと一致</td></tr>
 </table>
 
 <p>全エネルギーだけの学習では全エネルギーは合うものの、原子エネルギーへの分配は決まりません（ランダム変位で 143 meV）。

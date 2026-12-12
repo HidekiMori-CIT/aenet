@@ -117,6 +117,10 @@ module input
      ! trn_ae_factors   if .true., the 3rd force component of each     !
      !                  atom is a factor b_i of its model (cohesive)   !
      !                  energy, E_i = b_i*E_i,ANN (atomic target only) !
+     ! trn_te_weights   (keyword TARGET_ONLY) if .true., the 2nd force   !
+     !                  component is a per-atom weight a_i also for    !
+     !                  total-energy structures: E = sum_i a_i E_i,    !
+     !                  residual normalized by sum_i a_i               !
      !                                                                 !
      !----------------------- descriptor version ----------------------!
      ! sfb_version      Chebyshev descriptor version (see sfbasis.f90) !
@@ -195,6 +199,7 @@ module input
      character(len=10)                                   :: trn_ae_norm
      logical                                             :: trn_ae_atomweights
      logical                                             :: trn_ae_factors
+     logical                                             :: trn_te_weights
 
      integer                                             :: sfb_version
 
@@ -277,6 +282,7 @@ contains
     inp%trn_ae_norm      = 'mean'
     inp%trn_ae_atomweights = .false.
     inp%trn_ae_factors     = .false.
+    inp%trn_te_weights     = .false.
 
     inp%sfb_version  = SFB_VERSION_DEFAULT
 
@@ -390,6 +396,7 @@ contains
     call inp_read_value(u, 'atomic_energy_norm', inp%trn_ae_norm)
     call inp_read_value(u, 'atomic_energy_weights', inp%trn_ae_atomweights)
     call inp_read_value(u, 'atomic_energy_factors', inp%trn_ae_factors)
+    call inp_read_value(u, 'target_only', inp%trn_te_weights)
     call inp_read_verbosity(inp, u)
 
     close(u)
