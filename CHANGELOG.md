@@ -20,6 +20,9 @@
   for total-energy structures, E = sum_i a_i E_i with the error per
   sum_i a_i, normalization with effective per-atom energies, and no
   network evaluation for a_i = 0.
+* train.x: `PRINT_INTERVAL` and `SAVE_INTERVAL` -- print the errors and
+  write the per-epoch network files only every n epochs (the test set is
+  evaluated only for printed epochs).
 
 ### Fixed
 

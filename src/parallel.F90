@@ -702,6 +702,8 @@ contains !=============================================================!
     call pp_send(inp%trn_ae_atomweights, dest)
     call pp_send(inp%trn_ae_factors, dest)
     call pp_send(inp%trn_te_weights, dest)
+    call pp_send(inp%trn_print_interval, dest)
+    call pp_send(inp%trn_save_interval, dest)
     call pp_send(inp%sfb_version, dest)
     isalloc = allocated(inp%trn_param)
     call pp_send(isalloc, dest)
@@ -810,6 +812,8 @@ contains !=============================================================!
     call pp_recv(inp%trn_ae_atomweights)
     call pp_recv(inp%trn_ae_factors)
     call pp_recv(inp%trn_te_weights)
+    call pp_recv(inp%trn_print_interval)
+    call pp_recv(inp%trn_save_interval)
     call pp_recv(inp%sfb_version)
     call pp_recv(isalloc)
     if (isalloc) then

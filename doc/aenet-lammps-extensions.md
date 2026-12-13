@@ -150,6 +150,18 @@ delete it after switching `TARGET_ONLY` on or off.
 `TARGET_ONLY` does not affect atomic-energy structures, whose a_i are
 controlled by `ATOMIC_ENERGY_WEIGHTS`.
 
+## 3b. Output intervals (`PRINT_INTERVAL`, `SAVE_INTERVAL`)
+
+    PRINT_INTERVAL 100    # print the errors every 100 epochs (default 1)
+    SAVE_INTERVAL  100    # write <network>-NNNNN every 100 epochs (default 1, 0 = never)
+
+Epoch 0 and the last epoch (also after a stop by convergence or a `STOP`
+file) are always printed, and the last epoch is written for
+`SAVE_INTERVAL` > 0; the final network files without suffix are always
+written.  The test set is evaluated only for printed epochs, so a large
+`PRINT_INTERVAL` also saves time.  The training itself is unchanged: the
+networks are bit-identical to those of a run with the default intervals.
+
 ## 4. Per-structure targets and weights
 
 `STRUCTURE_SETTINGS <file>` selects, for each structure, the energy
@@ -222,9 +234,10 @@ target, weight range) before training.
   unweighted data (0.9645; plain normalization of the weighted totals:
   0.00033); with all a_i = 1 the errors agree with training without
   `TARGET_ONLY`; serial and 2-rank MPI runs agree.
-
-A Japanese version of this manual is in
-[aenet-lammps-extensions-ja.html](aenet-lammps-extensions-ja.html).
+* `PRINT_INTERVAL 100` / `SAVE_INTERVAL 100` (250 epochs): printed lines,
+  saved files, and final networks identical to the default run; 3 instead
+  of 250 per-epoch network files; early stop by a `STOP` file still prints
+  and writes the last epoch; serial and 2-rank MPI runs agree.
 
 ## 6. Note on file paths in input files
 
@@ -232,3 +245,6 @@ Keyword values are now read verbatim up to the next blank, so paths such
 as `STRUCTURE_SETTINGS ../data/settings.dat` or `TRAININGSET ../x/y.train`
 work (list-directed input used to truncate them at the first `/`).
 Quoted values are still accepted.
+
+A Japanese version of this manual is in
+[aenet-lammps-extensions-ja.html](aenet-lammps-extensions-ja.html).

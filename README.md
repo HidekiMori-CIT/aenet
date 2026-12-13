@@ -15,7 +15,10 @@ This fork adds, on top of ænet 2.0.5 (details and validation in
   `libaenet.a` and `Makefile.lammps` for LAMMPS without patching;
 * training on atomic energies (`ENERGY_TARGET atomic` in `train.in`);
 * per-structure energy targets (total/atomic) and weights
-  (`STRUCTURE_SETTINGS <file>` in `train.in`).
+  (`STRUCTURE_SETTINGS <file>` in `train.in`);
+* per-atom weights and energy factors (`ATOMIC_ENERGY_WEIGHTS`,
+  `ATOMIC_ENERGY_FACTORS`, `TARGET_ONLY`) and output intervals
+  (`PRINT_INTERVAL`, `SAVE_INTERVAL`) for `train.x`.
 
 Without the new keywords the programs behave as ænet 2.0.5.
 

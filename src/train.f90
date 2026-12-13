@@ -228,6 +228,10 @@ program train
   logical,           dimension(:),     allocatable :: isTest
 
   integer                                          :: iepoch
+  integer                                          :: last_epoch
+  logical                                          :: do_print, do_save
+  logical                                          :: printed_last
+  logical                                          :: saved_last
   logical                                          :: conv
   integer                                          :: batchsize
   logical                                          :: do_nextbatch
@@ -441,6 +445,9 @@ program train
   !----------------------------- training -----------------------------!
 
   conv = .false.
+  last_epoch   = 0
+  printed_last = .true.
+  saved_last   = .true.
   epochs : do iepoch = 1, inp%trn_steps
 
      if (conv) then
@@ -526,25 +533,41 @@ program train
         call tng_timing3(register=R_TRN)
      end if
 
+     ! output only every PRINT_INTERVAL / SAVE_INTERVAL epochs and
+     ! after the last epoch (same decision on all processes)
+     last_epoch = iepoch
+     do_print = (mod(iepoch, inp%trn_print_interval) == 0) &
+                .or. (iepoch == inp%trn_steps)
+     do_save  = (inp%trn_save_interval > 0)
+     if (do_save) do_save = (mod(iepoch, inp%trn_save_interval) == 0) &
+                            .or. (iepoch == inp%trn_steps)
+     printed_last = do_print
+     saved_last   = do_save .or. (inp%trn_save_interval <= 0)
+
      !-------------------------!
      ! current test set errors !
      !-------------------------!
 
-     call eval_entire_trainset(ts_tst, nTest, nsf_max, nw_max, net, &
-                               MAE_tst, SSE_tst, tstTarget)
+     ! the test set errors are only needed for the output
+     if (do_print) then
+        call eval_entire_trainset(ts_tst, nTest, nsf_max, nw_max, net, &
+                                  MAE_tst, SSE_tst, tstTarget)
 
-     if (inp%do_timing .and. ppMaster) then
-        call tng_timing2('Done with testing set energies.')
-        call tng_timing3(register=R_TST)
+        if (inp%do_timing .and. ppMaster) then
+           call tng_timing2('Done with testing set energies.')
+           call tng_timing3(register=R_TST)
+        end if
      end if
 
      if (ppMaster) then
-        RMSE_trn = sqrt(2.0d0*SSE_trn/dble(nTrain))
-        RMSE_tst = sqrt(2.0d0*SSE_tst/dble(nTest))
-        call print_energies(iepoch, &
-             MAE_trn/ts_trn%scale, RMSE_trn/ts_trn%scale, &
-             MAE_tst/ts_trn%scale, RMSE_tst/ts_tst%scale  )
-        call save_all_networks(iter=iepoch)
+        if (do_print) then
+           RMSE_trn = sqrt(2.0d0*SSE_trn/dble(nTrain))
+           RMSE_tst = sqrt(2.0d0*SSE_tst/dble(nTest))
+           call print_energies(iepoch, &
+                MAE_trn/ts_trn%scale, RMSE_trn/ts_trn%scale, &
+                MAE_tst/ts_trn%scale, RMSE_tst/ts_tst%scale  )
+        end if
+        if (do_save) call save_all_networks(iter=iepoch)
      end if
 
      ! synchronize networks (to avoid numerical problems)
@@ -556,6 +579,22 @@ program train
      if (check_stopfile()) exit epochs
 
   end do epochs
+
+  ! training stopped early (convergence or STOP file): output for the
+  ! last completed epoch if it was skipped because of the intervals
+  if ((last_epoch > 0) .and. (.not. printed_last)) then
+     call eval_entire_trainset(ts_tst, nTest, nsf_max, nw_max, net, &
+                               MAE_tst, SSE_tst, tstTarget)
+     if (ppMaster) then
+        RMSE_trn = sqrt(2.0d0*SSE_trn/dble(nTrain))
+        RMSE_tst = sqrt(2.0d0*SSE_tst/dble(nTest))
+        call print_energies(last_epoch, &
+             MAE_trn/ts_trn%scale, RMSE_trn/ts_trn%scale, &
+             MAE_tst/ts_trn%scale, RMSE_tst/ts_tst%scale  )
+     end if
+  end if
+  if ((last_epoch > 0) .and. (.not. saved_last) .and. ppMaster) &
+       call save_all_networks(iter=last_epoch)
 
   if (ppMaster) then
      write(*,*)

@@ -73,6 +73,14 @@
        training); structures with sum_i a_i = 0 are ignored.
        Atomic-energy structures are not affected (see
        =atomic_energy_weights=).
+  - =print_interval= (optional) :: Print the training and test set
+       errors only every /n/ epochs (default: 1).  Epoch 0 and the last
+       epoch (also when training stops early) are always printed.  The
+       test set is only evaluated for printed epochs, which saves time.
+  - =save_interval= (optional) :: Write the network files
+       =<network>-NNNNN= only every /n/ epochs (default: 1; 0 = never).
+       The last epoch is always written for /n/ > 0, and the final
+       network files =<network>= are written in any case.
   - =structure_settings= (optional) :: Path to a file with
        per-structure energy targets and weights.  Each line contains a
        pattern followed by =target=total|atomic= and/or =weight=<w>=
@@ -180,6 +188,10 @@ SAVE_ENERGIES
 # ATOMIC_ENERGY_WEIGHTS                 ! per-atom weights a_i from Fy
 # ATOMIC_ENERGY_FACTORS                 ! E_i = b_i*E_i,ANN, b_i from Fz
 # TARGET_ONLY                           ! total energy = sum_i a_i E_i (a_i from Fy)
+
+# optional: output every 100 epochs
+# PRINT_INTERVAL         100
+# SAVE_INTERVAL          100
 
 METHOD
 <method name>  <parameters>

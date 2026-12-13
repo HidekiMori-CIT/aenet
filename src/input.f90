@@ -97,6 +97,10 @@ module input
      ! trn_testset      percentage of datapoints to be used for testing!
      ! trn_maxenergy    max. formation energy per atom for training    !
      ! trn_steps        number of training iterations/epochs           !
+     ! trn_print_interval  print the errors every n epochs (default 1) !
+     ! trn_save_interval   write <network>-NNNNN files every n epochs  !
+     !                  (default 1; 0 = never; the final network files !
+     !                  are always written)                            !
      ! trn_sampling     sampling method ('sequential', 'random',       !
      !                  'weighted', or energy)                         !
      ! trn_method       short name of the training method/algorithm    !
@@ -188,6 +192,8 @@ module input
      double precision                                    :: trn_testset
      double precision                                    :: trn_maxenergy
      integer                                             :: trn_steps
+     integer                                             :: trn_print_interval
+     integer                                             :: trn_save_interval
      character(len=10)                                   :: trn_sampling
      character(len=32)                                   :: trn_method
      character(len=128)                                  :: trn_methodName
@@ -271,6 +277,8 @@ contains
 
     inp%trn_testset      = 10.0d0
     inp%trn_steps        = 10
+    inp%trn_print_interval = 1
+    inp%trn_save_interval  = 1
     inp%trn_sampling     = 'sequential'
     inp%trn_method       = 'bfgs'
     inp%trn_methodName   = 'Limited Memory BFGS'
@@ -386,6 +394,8 @@ contains
     call inp_read_value(u, 'trainingset',   inp%trn_file)
     call inp_read_value(u, 'testpercent',   inp%trn_testset)
     call inp_read_value(u, 'iterations',    inp%trn_steps)
+    call inp_read_value(u, 'print_interval', inp%trn_print_interval)
+    call inp_read_value(u, 'save_interval',  inp%trn_save_interval)
     call inp_read_value(u, 'maxenergy',     inp%trn_maxenergy)
     call inp_read_value(u, 'sampling',      inp%trn_sampling)
     call inp_read_value(u, 'timing',        inp%do_timing)
@@ -412,6 +422,15 @@ contains
                   "' (valid: total, atomic)"
        return
     end select
+
+    if (inp%trn_print_interval < 1) then
+       write(0,*) "Error: PRINT_INTERVAL must be >= 1."
+       return
+    end if
+    if (inp%trn_save_interval < 0) then
+       write(0,*) "Error: SAVE_INTERVAL must be >= 0."
+       return
+    end if
 
     inp%trn_ae_norm = io_lower(adjustl(inp%trn_ae_norm))
     select case(trim(inp%trn_ae_norm))
