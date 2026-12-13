@@ -5,8 +5,7 @@ The Atomic Energy NETwork (**ænet**) package (https://github.com/atomisticnet/a
 # Extensions in this fork
 
 This fork adds, on top of ænet 2.0.5 (details and validation in
-[doc/aenet-lammps-extensions.md](doc/aenet-lammps-extensions.md); Japanese:
-[doc/aenet-lammps-extensions-ja.html](doc/aenet-lammps-extensions-ja.html)):
+[doc/aenet-lammps-extensions.md](doc/aenet-lammps-extensions.md)):
 
 * the changes of the [aenet-lammps](https://github.com/HidekiMori-CIT/aenet-lammps)
   patch: selectable Chebyshev descriptor version (`SFB_VERSION` in

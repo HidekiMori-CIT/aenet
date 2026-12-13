@@ -245,6 +245,3 @@ Keyword values are now read verbatim up to the next blank, so paths such
 as `STRUCTURE_SETTINGS ../data/settings.dat` or `TRAININGSET ../x/y.train`
 work (list-directed input used to truncate them at the first `/`).
 Quoted values are still accepted.
-
-A Japanese version of this manual is in
-[aenet-lammps-extensions-ja.html](aenet-lammps-extensions-ja.html).
