@@ -16,10 +16,13 @@
 * train.x: `ATOMIC_ENERGY_FACTORS` (cohesive atomic energy
   E_i = b_i*E_i,ANN with b_i from the 3rd force component); network evaluations are skipped for atoms with
   a_i = 0 or b_i = 0.
-* train.x: `TARGET_ONLY` -- per-atom weights a_i (2nd force component)
-  for total-energy structures, E = sum_i a_i E_i with the error per
-  sum_i a_i, normalization with effective per-atom energies, and no
-  network evaluation for a_i = 0.
+* train.x: `TARGET_ONLY` -- energy factors b_i (3rd force component, as
+  for `ATOMIC_ENERGY_FACTORS`) for total-energy structures,
+  E_coh = sum_i b_i E_i,coh with the error per sum_i b_i, normalization
+  with effective per-atom energies, and no network evaluation for
+  b_i = 0.  (Changed 2026-12-14: previously the 2nd force component a_i
+  was used and the free-atom energies were scaled; identical for
+  E_atom = 0.)
 * train.x: `PRINT_INTERVAL` and `SAVE_INTERVAL` -- print the errors and
   write the per-epoch network files only every n epochs (the test set is
   evaluated only for printed epochs).

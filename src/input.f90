@@ -121,10 +121,10 @@ module input
      ! trn_ae_factors   if .true., the 3rd force component of each     !
      !                  atom is a factor b_i of its model (cohesive)   !
      !                  energy, E_i = b_i*E_i,ANN (atomic target only) !
-     ! trn_te_weights   (keyword TARGET_ONLY) if .true., the 2nd force   !
-     !                  component is a per-atom weight a_i also for    !
-     !                  total-energy structures: E = sum_i a_i E_i,    !
-     !                  residual normalized by sum_i a_i               !
+     ! trn_te_weights   (keyword TARGET_ONLY) if .true., the 3rd force   !
+     !                  component is an energy factor b_i also for     !
+     !                  total-energy structures: E_coh = sum_i b_i E_i !
+     !                  (cohesive), residual normalized by sum_i b_i   !
      !                                                                 !
      !----------------------- descriptor version ----------------------!
      ! sfb_version      Chebyshev descriptor version (see sfbasis.f90) !

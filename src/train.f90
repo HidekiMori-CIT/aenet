@@ -212,7 +212,7 @@ program train
   !*ae_atomweights  .true.: per-atom weights from 2nd force component  !
   !*ae_factors      .true.: per-atom energy factors from 3rd force     !
   !                 component (E_i = b_i*E_i,ANN)                      !
-  !*te_weights      .true.: per-atom weights a_i (2nd force component) !
+  !*te_weights      .true.: energy factors b_i (3rd force component)   !
   !                 for total-energy structures (keyword TARGET_ONLY)  !
   !--------------------------------------------------------------------!
 
@@ -960,21 +960,18 @@ contains !=============================================================!
     ! Total-energy target:                                             !
     !   dE = (E_coh - E_nn)/nAtoms                                     !
     !                                                                  !
-    !   With per-atom weights (te_weights, keyword TARGET_ONLY) a_i is !
-    !   taken from the second force component and the model total     !
-    !   energy is the weighted sum of the atomic energies (including   !
-    !   the free-atom energies), E_model = sum_i a_i E_i.  With        !
-    !   A = sum_i a_i:                                                 !
+    !   With energy factors (te_weights, keyword TARGET_ONLY) b_i is   !
+    !   taken from the third force component and the model cohesive    !
+    !   energy is sum_i b_i E_i (E_i: cohesive atomic energies, i.e.,  !
+    !   the free-atom energies are not scaled, as for the atomic-      !
+    !   energy factors below).  With B = sum_i b_i:                    !
     !                                                                  !
-    !     dE = (E_tot - sum_i a_i E_i)/A                               !
+    !     dE = (E_coh - sum_i b_i E_i)/B                               !
     !                                                                  !
-    !   In normalized units (E_coh = scale*(E_tot - sum_i E_atom,i     !
-    !   - nAtoms*shift)):                                              !
-    !     dE = (E_coh - sum_i a_i E_i,ANN                              !
-    !           + scale*sum_i (1 - a_i)(E_atom,i + shift))/A           !
-    !   For a_i = 1 this is the unweighted residual.  Atoms with       !
-    !   a_i = 0 are not evaluated; a structure with A = 0 contributes  !
-    !   dE = 0.                                                        !
+    !   The per-atom model energy is the same as for the atomic-energy !
+    !   target with factors (see below).  For b_i = 1 this is the      !
+    !   unweighted residual.  Atoms with b_i = 0 are not evaluated; a  !
+    !   structure with B = 0 contributes dE = 0.                       !
     !                                                                  !
     ! Atomic-energy target:                                            !
     !   The reference atomic energy of atom i is taken from the first  !
@@ -1054,13 +1051,12 @@ contains !=============================================================!
     double precision                       :: dE_tot, norm
     logical                                :: skip_net
     logical                                :: tw
-    double precision                       :: A_sum, corr
+    double precision                       :: B_sum
 
     is_atomic = .false.
     if (present(target)) is_atomic = (target == TARGET_ATOMIC)
     tw = (te_weights .and. (.not. is_atomic))
-    A_sum = 0.0d0
-    corr  = 0.0d0
+    B_sum = 0.0d0
 
     if (present(save_energies)) natoms_type(1:ts%nTypes) = 0
 
@@ -1073,9 +1069,9 @@ contains !=============================================================!
        call ts_read_sf_info(ts, nsf)
        call ts_read_sf_values(ts, nsf, sfval(1:nsf))
        skip_net = .false.
+       a_i = 1.0d0
+       b_i = 1.0d0
        if (is_atomic) then
-          a_i = 1.0d0
-          b_i = 1.0d0
           if (ae_atomweights) a_i = ae_column_value(forCart(2), ts%scale)
           if (ae_factors)     b_i = ae_column_value(forCart(3), ts%scale)
           if (.not. present(save_energies)) &
@@ -1083,14 +1079,10 @@ contains !=============================================================!
           ! a_i = 0: atom does not contribute to the loss at all
           if (skip_net .and. (a_i == 0.0d0)) cycle
        else if (tw) then
-          ! weighted total energy: sum_i a_i E_i
-          a_i = ae_column_value(forCart(2), ts%scale)
-          A_sum = A_sum + a_i
-          corr  = corr + (1.0d0 - a_i)*(ts%E_atom(itype) + ts%shift)
-          if (present(save_energies)) &
-               natoms_type(itype) = natoms_type(itype) + 1
-          ! a_i = 0: atom not part of the model energy
-          if (a_i == 0.0d0) cycle
+          ! weighted total energy sum_i b_i E_i (TARGET_ONLY)
+          b_i = ae_column_value(forCart(3), ts%scale)
+          B_sum = B_sum + b_i
+          skip_net = (b_i == 0.0d0)
        end if
        if (skip_net) then
           ! b_i = 0: the model energy does not depend on the network
@@ -1102,24 +1094,21 @@ contains !=============================================================!
        else
           call eval_net2(net(itype), nsf, sfval(1:nsf), E_i, F_i(1:nsf))
        end if
+       ! energy factor: cohesive model energy b_i*E_i,ANN, in normalized
+       ! units b_i*E_i,ANN + c_i with c_i = scale*(b_i - 1)*shift
+       if (b_i /= 1.0d0) E_i = b_i*E_i + ts%scale*(b_i - 1.0d0)*ts%shift
        if (is_atomic) then
           ! normalized reference: scale*(E_i,ref - E_atom - shift)
           E_ref = forCart(1) - ts%scale*(ts%E_atom(itype) + ts%shift)
-          if (ae_factors) then
-             ! normalized model energy b_i*E_i,ANN + c_i (see above)
-             E_i = b_i*E_i + ts%scale*(b_i - 1.0d0)*ts%shift
-          end if
           d_i = E_ref - E_i
           SSE_at = SSE_at + a_i*d_i*d_i
           ! accumulate d(0.5*sum a_i d_i^2)/dw; normalized below
           if (present(Dw) .and. (.not. skip_net)) &
                Dw(1:nw, itype) = Dw(1:nw, itype) - a_i*b_i*d_i*Dw_i(1:nw)
        else if (tw) then
-          ! d(sum_i a_i E_i)/dw; normalized by A below
-          if (present(Dw)) Dw(1:nw, itype) = Dw(1:nw, itype) &
-                                           - a_i*Dw_i(1:nw)
-          E_nn = E_nn + a_i*E_i
-          cycle
+          ! d(sum_i b_i E_i)/dw; normalized by B below
+          if (present(Dw) .and. (.not. skip_net)) &
+               Dw(1:nw, itype) = Dw(1:nw, itype) - b_i*Dw_i(1:nw)
        else
           if (present(Dw)) Dw(1:nw, itype) = Dw(1:nw, itype) &
                                            - Dw_i(1:nw)/dble(nAtoms)
@@ -1129,12 +1118,10 @@ contains !=============================================================!
     end do ! iatom central atom
 
     if (tw) then
-       ! E_nn: equivalent unweighted model energy, such that the
-       ! saved energies and Ref-ANN refer to E_model = sum_i a_i E_i
-       E_nn = E_nn - ts%scale*corr
-       if (A_sum > 0.0d0) then
-          dE_tot = (E_coh - E_nn)/A_sum
-          if (present(Dw)) Dw(:,:) = Dw(:,:)/A_sum
+       ! E_nn is the model energy sum_i b_i E_i; error per sum_i b_i
+       if (B_sum > 0.0d0) then
+          dE_tot = (E_coh - E_nn)/B_sum
+          if (present(Dw)) Dw(:,:) = Dw(:,:)/B_sum
        else
           dE_tot = 0.0d0
           if (present(Dw)) Dw(:,:) = 0.0d0
@@ -1436,9 +1423,11 @@ contains !=============================================================!
   ! effective per-atom cohesive energies for the normalization of a    !
   ! training set with weighted total energies (TARGET_ONLY, master)    !
   !                                                                    !
-  ! For total-energy structures: e = (E_tot - sum_i a_i E_atom,i)/A    !
-  ! = (E_coh + sum_i (1 - a_i) E_atom,i)/A, A = sum_i a_i; otherwise   !
-  ! (and if A = 0) e = E_coh/nAtoms.  If the training set has already  !
+  ! For total-energy structures: e = E_coh/B, B = sum_i b_i (energy   !
+  ! factors, 3rd force component); otherwise e = E_coh/nAtoms.         !
+  ! Structures with B = 0 are ignored in training and get the mean of  !
+  ! the other values, so that they do not affect the normalization.    !
+  ! If the training set has already                                    !
   ! been normalized (*.scaled file present), nothing is done.          !
   !--------------------------------------------------------------------!
 
@@ -1456,7 +1445,8 @@ contains !=============================================================!
     integer                                     :: nAtoms, nTypes, itype
     integer                                     :: nsf, target
     character(len=1024)                         :: filename
-    double precision                            :: E_coh, w, A, corr, a_val
+    double precision                            :: E_coh, w, B, b_val
+    logical,          dimension(:), allocatable :: ignored
     double precision, dimension(3)              :: cooCart, forCart
     double precision, dimension(:), allocatable :: sfval
     logical                                     :: fexists
@@ -1486,7 +1476,8 @@ contains !=============================================================!
        if (ss%init) call del_StrucSettings(ss)
        return
     end if
-    allocate(e_eff(ts0%nStrucs), sfval(100))
+    allocate(e_eff(ts0%nStrucs), sfval(100), ignored(ts0%nStrucs))
+    ignored(:) = .false.
     do i = 1, ts0%nStrucs
        call ts_read_structure_info(ts0, filename, nAtoms, nTypes, E_coh)
        target = ss_target_id(inp%trn_target)
@@ -1494,8 +1485,7 @@ contains !=============================================================!
        if (ss%init) call ss_resolve(ss, filename, target, w)
        e_eff(i) = E_coh/dble(nAtoms)
        if (target == TARGET_TOTAL) then
-          A = 0.0d0
-          corr = 0.0d0
+          B = 0.0d0
           do iatom = 1, nAtoms
              call ts_read_atom_info(ts0, itype, cooCart, forCart)
              call ts_read_sf_info(ts0, nsf)
@@ -1505,17 +1495,24 @@ contains !=============================================================!
              end if
              call ts_read_sf_values(ts0, nsf, sfval(1:nsf))
              ! raw (unscaled) training set: forces in original units
-             a_val = ae_column_value(forCart(2), 1.0d0)
-             A = A + a_val
-             corr = corr + (1.0d0 - a_val)*ts0%E_atom(itype)
+             b_val = ae_column_value(forCart(3), 1.0d0)
+             B = B + b_val
           end do
-          if (A > 0.0d0) e_eff(i) = (E_coh + corr)/A
+          if (B > 0.0d0) then
+             e_eff(i) = E_coh/B
+          else
+             ignored(i) = .true.
+          end if
        else
           call ts_skip_atoms(ts0, nAtoms)
        end if
     end do
     call close_TrnSet(ts0)
-    deallocate(sfval)
+    if (any(ignored) .and. (.not. all(ignored))) then
+       w = sum(e_eff, mask=(.not. ignored))/dble(count(.not. ignored))
+       where (ignored) e_eff = w
+    end if
+    deallocate(sfval, ignored)
     if (ss%init) call del_StrucSettings(ss)
 
   end subroutine effective_energies
@@ -1548,7 +1545,7 @@ contains !=============================================================!
     integer                                     :: nat_atomic, nat_skip
     integer                                     :: nat_total, nat_tskip
     integer                                     :: nzero_struc, nneg_total
-    double precision                            :: a_sum, a_val
+    double precision                            :: b_sum, b_val
     integer                                     :: nweighted
     double precision                            :: wmin, wmax
     double precision, parameter                 :: TOL_MISMATCH = 1.0d-3
@@ -1627,22 +1624,22 @@ contains !=============================================================!
                   // '" eV/atom: ",A)') diff, trim(filename)
           end if
        else if (inp%trn_te_weights) then
-          ! total-energy structure with per-atom weights (TARGET_ONLY)
-          a_sum = 0.0d0
+          ! total-energy structure with energy factors (TARGET_ONLY)
+          b_sum = 0.0d0
           do iatom = 1, nAtoms
              call ts_read_atom_info(ts, itype, cooCart, forCart)
              call ts_read_sf_info(ts, nsf)
              call ts_read_sf_values(ts, nsf, sfval(1:nsf))
-             a_val = ae_column_value(forCart(2), ts%scale)
-             a_sum = a_sum + a_val
+             b_val = ae_column_value(forCart(3), ts%scale)
+             b_sum = b_sum + b_val
              nat_total = nat_total + 1
-             if (a_val == 0.0d0) nat_tskip = nat_tskip + 1
-             if (a_val < 0.0d0) nneg_total = nneg_total + 1
+             if (b_val == 0.0d0) nat_tskip = nat_tskip + 1
+             if (b_val < 0.0d0) nneg_total = nneg_total + 1
           end do
-          if (a_sum <= 0.0d0) then
+          if (b_sum <= 0.0d0) then
              nzero_struc = nzero_struc + 1
              if (nzero_struc <= NSHOW) write(*,'(1x,"Warning: sum of ' &
-                  // 'per-atom weights is zero (structure ignored): ",A)') &
+                  // 'energy factors b_i is zero (structure ignored): ",A)') &
                   trim(filename)
           end if
        else
@@ -1670,7 +1667,7 @@ contains !=============================================================!
     end if
     if (nneg_total > 0) then
        write(0,'(1x,"Error: ",I0," negative per-atom weights ' &
-            // '(TARGET_ONLY, 2nd force component).")') nneg_total
+            // 'factors (TARGET_ONLY, 3rd force component).")') nneg_total
        failed = .true.
     end if
     if (wmin < 0.0d0) then
@@ -1720,12 +1717,12 @@ contains !=============================================================!
     end if
     if (inp%trn_te_weights .and. &
         (ncount(TARGET_TOTAL,1) + ncount(TARGET_TOTAL,2) > 0)) then
-       write(*,*) 'Total-energy structures : per-atom weights a_i from the'
-       write(*,*) '                          2nd force component (TARGET_ONLY)'
-       write(*,*) '                          E = sum_i a_i E_i, error per sum_i a_i'
-       write(*,'(1x,"Atoms with a_i = 0 (network skipped): ",I0," of ",I0)') &
+       write(*,*) 'Total-energy structures : energy factors b_i from the'
+       write(*,*) '                          3rd force component (TARGET_ONLY)'
+       write(*,*) '                          E_coh = sum_i b_i E_i,coh, error per sum_i b_i'
+       write(*,'(1x,"Atoms with b_i = 0 (network skipped): ",I0," of ",I0)') &
             nat_tskip, nat_total
-       if (nzero_struc > 0) write(*,'(1x,"Structures with sum_i a_i = 0 ' &
+       if (nzero_struc > 0) write(*,'(1x,"Structures with sum_i b_i = 0 ' &
             // '(ignored): ",I0)') nzero_struc
        write(*,*)
     end if

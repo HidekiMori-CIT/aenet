@@ -61,18 +61,19 @@
        5 nodes each and the hyperbolic tangent activation).  Available
        activation functions: =linear=, =tanh=, =sigmoid=, =mtanh=,
        =twist=, =swish= (x*sigmoid(x)), and =mish= (x*tanh(softplus(x))).
-  - =target_only= (optional) :: Per-atom weights /a_i/ for structures
-       with total-energy target: the /second/ force component of each
-       atom in the XSF file is read as /a_i/, and the model energy of the
-       structure is the weighted sum of the atomic energies,
-       E = sum_i a_i E_i (including the free-atom energies).  The error
-       is normalized by sum_i a_i instead of the number of atoms, and the
-       reported MAE/RMSE are per sum_i a_i.  The energy normalization of
+  - =target_only= (optional) :: Energy factors /b_i/ for structures
+       with total-energy target: the /third/ force component of each
+       atom in the XSF file is read as /b_i/, and the model cohesive
+       energy of the structure is E_coh = sum_i b_i E_i,coh, i.e., the
+       free-atom energies of =generate.in= are not scaled (as for
+       =atomic_energy_factors=; usually they are set to 0).  The error is
+       normalized by sum_i b_i instead of the number of atoms, and the
+       reported MAE/RMSE are per sum_i b_i.  The energy normalization of
        the training set uses the effective per-atom energies
-       E/sum_i a_i.  Atoms with /a_i/ = 0 are not evaluated (faster
-       training); structures with sum_i a_i = 0 are ignored.
-       Atomic-energy structures are not affected (see
-       =atomic_energy_weights=).
+       E_coh/sum_i b_i.  Atoms with /b_i/ = 0 are not evaluated (faster
+       training); structures with sum_i b_i = 0 are ignored (also in the
+       normalization).  Atomic-energy structures are not affected (see
+       =atomic_energy_factors=).
   - =print_interval= (optional) :: Print the training and test set
        errors only every /n/ epochs (default: 1).  Epoch 0 and the last
        epoch (also when training stops early) are always printed.  The
@@ -187,7 +188,7 @@ SAVE_ENERGIES
 # ATOMIC_ENERGY_NORM     mean           ! or sum
 # ATOMIC_ENERGY_WEIGHTS                 ! per-atom weights a_i from Fy
 # ATOMIC_ENERGY_FACTORS                 ! E_i = b_i*E_i,ANN, b_i from Fz
-# TARGET_ONLY                           ! total energy = sum_i a_i E_i (a_i from Fy)
+# TARGET_ONLY                           ! E_coh = sum_i b_i E_i,coh (b_i from Fz)
 
 # optional: output every 100 epochs
 # PRINT_INTERVAL         100
